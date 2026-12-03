@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path name="visual_memory" path="visual_memory/" />
+    <files-path name="voice_memos" path="voice_memos/" />
+    <files-path name="exported_patterns" path="exported_patterns/" />
+    <files-path name="exported_pdfs" path="exported_pdfs/" />
+    <cache-path name="shared_cache" path="." />
+</paths>

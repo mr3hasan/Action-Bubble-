@@ -1,0 +1,6 @@
+{
+  "name": "Action Bubble",
+  "description": "Offline-first customizable quick action studio with floating action bubble, visual memory & smart screenshot search, voice recorder, screen split workspace, daily routine analyzer, Measure Mate, Pattern Lab, digital asset manager, personal knowledge base, mini workflows, reminder & time capsule, and color & font lab.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

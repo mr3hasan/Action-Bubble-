@@ -1,0 +1,14 @@
+<resources>
+    <string name="app_name">Action Bubble</string>
+    <string name="nav_hub">Hub</string>
+    <string name="nav_vault">Vault</string>
+    <string name="nav_studio">Studio</string>
+    <string name="nav_planner">Planner</string>
+    <string name="action_bubble_toggle">Toggle Floating Action Bubble</string>
+    <string name="offline_badge">100% Offline</string>
+    <string name="mic_permission_rationale">Microphone access is needed to record offline voice memos.</string>
+    <string name="notification_permission_rationale">Notification permission allows reminders and time capsules to alert you on schedule.</string>
+    <string name="tile_label">Action Edge</string>
+    <string name="overlay_channel_name">Global Side Edge Panel</string>
+    <string name="overlay_permission_rationale">Display over other apps allows your Side Edge Panel and Floating Mini-Pad to work across any app.</string>
+</resources>
