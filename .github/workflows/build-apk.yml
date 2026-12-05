@@ -44,6 +44,14 @@ jobs:
       - name: Prepare keystore & Build Debug APK
         working-directory: ${{ steps.locate.outputs.project_dir }}
         run: |
+          for dir in app/src/main/res/drawable*; do
+            [ -d "$dir" ] || continue
+            for webp in "$dir"/*.webp; do
+              [ -f "$webp" ] || continue
+              base="${webp%.webp}"
+              rm -f "${base}.jpg" "${base}.jpeg" "${base}.png"
+            done
+          done
           if [ -f debug.keystore.base64 ]; then
             base64 -d debug.keystore.base64 > debug.keystore
           elif [ ! -f debug.keystore ]; then
