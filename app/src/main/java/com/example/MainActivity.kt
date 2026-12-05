@@ -1,5 +1,7 @@
 package com.example
 
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -16,6 +18,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -27,17 +30,20 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import com.example.overlay.EdgePanelOverlayService
+import com.example.clipboard.ClipboardAutoSync
+import com.example.overlay.EdgeOverlayStatus
+import com.example.security.VaultAuthHelper.findActivity
 import com.example.ui.components.FloatingActionBubbleOverlay
 import com.example.ui.components.GlassAmbientBackdrop
 import com.example.ui.components.GlassBottomTab
 import com.example.ui.components.GlassFloatingBottomBar
 import com.example.ui.components.QuickNoteBubbleDialog
+import com.example.ui.components.VaultLockGate
 import com.example.ui.components.WorkflowRunnerDialog
 import com.example.ui.components.routeForStep
 import com.example.ui.navigation.Routes
 import com.example.ui.screens.*
-import com.example.ui.theme.ActionBubbleTheme
+import com.example.ui.theme.*
 import com.example.viewmodel.KnowledgePlannerViewModel
 import com.example.viewmodel.MemoryVaultViewModel
 import com.example.viewmodel.StudioViewModel
@@ -52,10 +58,16 @@ private val BottomTabs = listOf(
 
 class MainActivity : ComponentActivity() {
     private val pendingRouteFlow = MutableStateFlow<String?>(null)
+    private var clipboardManager: ClipboardManager? = null
+    private val clipChangedListener = ClipboardManager.OnPrimaryClipChangedListener {
+        ClipboardAutoSync.syncAsync(this)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        clipboardManager = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        runCatching { clipboardManager?.addPrimaryClipChangedListener(clipChangedListener) }
         pendingRouteFlow.value = intent?.getStringExtra(Routes.EXTRA_TARGET_ROUTE)
         setContent {
             val pendingRoute by pendingRouteFlow.collectAsStateWithLifecycle()
@@ -64,6 +76,18 @@ class MainActivity : ComponentActivity() {
                 onPendingRouteConsumed = { pendingRouteFlow.value = null }
             )
         }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            ClipboardAutoSync.syncAsync(this)
+        }
+    }
+
+    override fun onDestroy() {
+        runCatching { clipboardManager?.removePrimaryClipChangedListener(clipChangedListener) }
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -108,13 +132,21 @@ fun ActionBubbleApp(
     val studioBanner by studioVm.statusBanner.collectAsStateWithLifecycle()
     val vaultToast by vaultVm.toastMessage.collectAsStateWithLifecycle()
     val plannerMsg by plannerVm.message.collectAsStateWithLifecycle()
-    val isGlobalOverlayRunning by EdgePanelOverlayService.isRunning.collectAsStateWithLifecycle()
+    val isGlobalOverlayRunning by EdgeOverlayStatus.isAnyOverlayActive.collectAsStateWithLifecycle()
 
+    val context = LocalContext.current
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: Routes.ROUTE_HUB
     val snackbarHostState = remember { SnackbarHostState() }
     var showQuickNoteDialog by remember { mutableStateOf(false) }
+    var isVaultUnlocked by remember { mutableStateOf(false) }
+
+    LaunchedEffect(settings.vaultLockEnabled) {
+        if (!settings.vaultLockEnabled) {
+            isVaultUnlocked = false
+        }
+    }
 
     LaunchedEffect(studioBanner, vaultToast, plannerMsg) {
         val msg = studioBanner ?: vaultToast ?: plannerMsg
@@ -151,10 +183,17 @@ fun ActionBubbleApp(
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                studioVm.syncGlobalOverlay()
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> studioVm.syncGlobalOverlay()
+                Lifecycle.Event.ON_STOP -> {
+                    val changingConfig = context.findActivity()?.isChangingConfigurations == true
+                    if (!changingConfig) {
+                        isVaultUnlocked = false
+                    }
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -214,12 +253,25 @@ fun ActionBubbleApp(
                     }
 
                     composable(Routes.ROUTE_VAULT) {
-                        VaultHubScreen(
-                            visualMemories = visualMemories,
-                            voiceMemos = voiceMemos,
-                            exportedPdfs = exportedPdfs,
-                            onNavigate = ::navigateToRoute
-                        )
+                        VaultLockGate(
+                            isLocked = settings.vaultLockEnabled && !isVaultUnlocked,
+                            sectionName = "Memory & Asset Vault",
+                            showBackButton = false,
+                            onUnlocked = { isVaultUnlocked = true }
+                        ) {
+                            VaultHubScreen(
+                                visualMemories = visualMemories,
+                                voiceMemos = voiceMemos,
+                                exportedPdfs = exportedPdfs,
+                                vaultLockEnabled = settings.vaultLockEnabled,
+                                onToggleVaultLock = { enabled ->
+                                    if (enabled) isVaultUnlocked = true
+                                    studioVm.setVaultLockEnabled(enabled)
+                                },
+                                onLockNow = { isVaultUnlocked = false },
+                                onNavigate = ::navigateToRoute
+                            )
+                        }
                     }
 
                     composable(Routes.ROUTE_STUDIO) {
@@ -241,22 +293,29 @@ fun ActionBubbleApp(
                     }
 
                     composable(Routes.ROUTE_VISUAL_MEMORY) {
-                        VisualMemoryScreen(
-                            memories = filteredVisuals,
-                            searchQuery = searchQuery,
-                            selectedColorFamily = selectedColorFamily,
-                            selectedCategory = selectedCategory,
-                            onSearchChange = vaultVm::updateSearchQuery,
-                            onColorFamilySelect = vaultVm::selectColorFamily,
-                            onCategorySelect = vaultVm::selectCategory,
-                            onImportUri = vaultVm::importScreenshotUri,
-                            onSaveSketch = vaultVm::saveSketchBitmap,
-                            onToggleFavorite = vaultVm::toggleVisualFavorite,
-                            onUpdateMetadata = vaultVm::updateVisualMetadata,
-                            onScanOcr = vaultVm::scanOcrForExisting,
-                            onDelete = vaultVm::deleteVisualMemory,
+                        VaultLockGate(
+                            isLocked = settings.vaultLockEnabled && !isVaultUnlocked,
+                            sectionName = "Visual Memory",
+                            onUnlocked = { isVaultUnlocked = true },
                             onBack = { navController.popBackStack() }
-                        )
+                        ) {
+                            VisualMemoryScreen(
+                                memories = filteredVisuals,
+                                searchQuery = searchQuery,
+                                selectedColorFamily = selectedColorFamily,
+                                selectedCategory = selectedCategory,
+                                onSearchChange = vaultVm::updateSearchQuery,
+                                onColorFamilySelect = vaultVm::selectColorFamily,
+                                onCategorySelect = vaultVm::selectCategory,
+                                onImportUri = vaultVm::importScreenshotUri,
+                                onSaveSketch = vaultVm::saveSketchBitmap,
+                                onToggleFavorite = vaultVm::toggleVisualFavorite,
+                                onUpdateMetadata = vaultVm::updateVisualMetadata,
+                                onScanOcr = vaultVm::scanOcrForExisting,
+                                onDelete = vaultVm::deleteVisualMemory,
+                                onBack = { navController.popBackStack() }
+                            )
+                        }
                     }
 
                     composable(Routes.ROUTE_VOICE_RECORDER) {
@@ -285,6 +344,8 @@ fun ActionBubbleApp(
                             onQuickSaveNote = { title, body ->
                                 studioVm.quickSaveNote(title, body, "Split Notes")
                             },
+                            onEnableGlobalOverlay = { studioVm.setGlobalOverlayEnabled(true) },
+                            onOpenEdgeSettings = { navigateToRoute(Routes.ROUTE_BUBBLE_SETTINGS) },
                             onBack = { navController.popBackStack() }
                         )
                     }
@@ -317,29 +378,43 @@ fun ActionBubbleApp(
                     }
 
                     composable(Routes.ROUTE_ASSET_MANAGER) {
-                        AssetManagerScreen(
-                            visualMemories = visualMemories,
-                            voiceMemos = voiceMemos,
-                            patterns = patterns,
-                            exportedPdfs = exportedPdfs,
-                            onImportUri = vaultVm::importScreenshotUri,
-                            onDeleteVisual = vaultVm::deleteVisualMemory,
-                            onDeleteVoice = vaultVm::deleteVoiceMemo,
-                            onDeletePdf = vaultVm::deletePdf,
-                            onExportBackup = vaultVm::exportOfflineBackup,
-                            onRestoreBackup = vaultVm::restoreOfflineBackup,
+                        VaultLockGate(
+                            isLocked = settings.vaultLockEnabled && !isVaultUnlocked,
+                            sectionName = "Digital Asset Manager",
+                            onUnlocked = { isVaultUnlocked = true },
                             onBack = { navController.popBackStack() }
-                        )
+                        ) {
+                            AssetManagerScreen(
+                                visualMemories = visualMemories,
+                                voiceMemos = voiceMemos,
+                                patterns = patterns,
+                                exportedPdfs = exportedPdfs,
+                                onImportUri = vaultVm::importScreenshotUri,
+                                onDeleteVisual = vaultVm::deleteVisualMemory,
+                                onDeleteVoice = vaultVm::deleteVoiceMemo,
+                                onDeletePdf = vaultVm::deletePdf,
+                                onExportBackup = vaultVm::exportOfflineBackup,
+                                onRestoreBackup = vaultVm::restoreOfflineBackup,
+                                onBack = { navController.popBackStack() }
+                            )
+                        }
                     }
 
                     composable(Routes.ROUTE_KNOWLEDGE_BASE) {
-                        KnowledgeBaseScreen(
-                            notes = notes,
-                            onSaveNote = plannerVm::saveNote,
-                            onTogglePin = plannerVm::toggleNotePin,
-                            onDeleteNote = plannerVm::deleteNote,
+                        VaultLockGate(
+                            isLocked = settings.vaultLockEnabled && !isVaultUnlocked,
+                            sectionName = "Knowledge Base",
+                            onUnlocked = { isVaultUnlocked = true },
                             onBack = { navController.popBackStack() }
-                        )
+                        ) {
+                            KnowledgeBaseScreen(
+                                notes = notes,
+                                onSaveNote = plannerVm::saveNote,
+                                onTogglePin = plannerVm::toggleNotePin,
+                                onDeleteNote = plannerVm::deleteNote,
+                                onBack = { navController.popBackStack() }
+                            )
+                        }
                     }
 
                     composable(Routes.ROUTE_MINI_WORKFLOW) {
@@ -353,14 +428,21 @@ fun ActionBubbleApp(
                     }
 
                     composable(Routes.ROUTE_TIME_CAPSULE) {
-                        TimeCapsuleScreen(
-                            items = remindersCapsules,
-                            onCreateItem = plannerVm::createReminderOrCapsule,
-                            onToggleComplete = plannerVm::toggleReminderComplete,
-                            onUnlockCapsule = plannerVm::unlockCapsule,
-                            onDeleteItem = plannerVm::deleteReminderCapsule,
+                        VaultLockGate(
+                            isLocked = settings.vaultLockEnabled && !isVaultUnlocked,
+                            sectionName = "Time Capsule",
+                            onUnlocked = { isVaultUnlocked = true },
                             onBack = { navController.popBackStack() }
-                        )
+                        ) {
+                            TimeCapsuleScreen(
+                                items = remindersCapsules,
+                                onCreateItem = plannerVm::createReminderOrCapsule,
+                                onToggleComplete = plannerVm::toggleReminderComplete,
+                                onUnlockCapsule = plannerVm::unlockCapsule,
+                                onDeleteItem = plannerVm::deleteReminderCapsule,
+                                onBack = { navController.popBackStack() }
+                            )
+                        }
                     }
 
                     composable(Routes.ROUTE_COLOR_FONT_LAB) {
@@ -383,6 +465,11 @@ fun ActionBubbleApp(
                             onBack = { navController.popBackStack() },
                             onToggleBubble = studioVm::setBubbleEnabled,
                             onToggleGlobalOverlay = studioVm::setGlobalOverlayEnabled,
+                            onToggleNotificationFreeMode = studioVm::setNotificationFreeEdgeMode,
+                            onToggleVaultLock = { enabled ->
+                                if (enabled) isVaultUnlocked = true
+                                studioVm.setVaultLockEnabled(enabled)
+                            },
                             onSetEdgeSide = { side ->
                                 studioVm.setEdgePosition(side, settings.edgeYFraction)
                             },

@@ -22,6 +22,7 @@ import com.example.ui.components.EmptyStudioState
 import com.example.ui.components.StudioTopBar
 import com.example.ui.components.hexToColor
 import com.example.ui.components.stepDisplayName
+import com.example.ui.theme.*
 
 private val AvailableWorkflowSteps = listOf(
     "OPEN_VISUAL_MEMORY",
@@ -48,7 +49,7 @@ fun MiniWorkflowScreen(
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopBar(
             title = "Mini Workflow Builder",
-            subtitle = "Chain offline tools into 1-tap actions",
+            subtitle = "1-tap tool shortcuts",
             onBack = onBack,
             actions = {
                 IconButton(
@@ -69,9 +70,9 @@ fun MiniWorkflowScreen(
                 item {
                     EmptyStudioState(
                         icon = Icons.Default.Bolt,
-                        title = "No Mini Workflows",
-                        tip = "Combine steps like Visual Memory + Knowledge Note + Focus Timer into a single tap.",
-                        actionLabel = "Build Workflow",
+                        title = "No workflows",
+                        tip = "",
+                        actionLabel = "New Workflow",
                         onAction = { showCreateDialog = true }
                     )
                 }

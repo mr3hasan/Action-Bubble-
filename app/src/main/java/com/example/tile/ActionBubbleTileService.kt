@@ -8,12 +8,15 @@ import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import com.example.MainActivity
 import com.example.data.local.StudioPreferences
+import com.example.overlay.ActionBubbleAccessibilityService
+import com.example.overlay.EdgeOverlayStatus
 import com.example.overlay.EdgePanelOverlayService
 import com.example.ui.navigation.Routes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class ActionBubbleTileService : TileService() {
@@ -28,9 +31,10 @@ class ActionBubbleTileService : TileService() {
     override fun onClick() {
         super.onClick()
         val canOverlay = Settings.canDrawOverlays(this)
-        val currentlyRunning = EdgePanelOverlayService.isRunning.value
+        val hasAccessibility = ActionBubbleAccessibilityService.isEnabled(this)
+        val currentlyRunning = EdgeOverlayStatus.isAnyOverlayActive.value
 
-        if (!canOverlay) {
+        if (!canOverlay && !hasAccessibility) {
             val intent = Intent(this, MainActivity::class.java).apply {
                 putExtra(Routes.EXTRA_TARGET_ROUTE, Routes.ROUTE_BUBBLE_SETTINGS)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -59,8 +63,16 @@ class ActionBubbleTileService : TileService() {
                 updateTile()
             }
         } else {
-            scope.launch { prefs.setGlobalOverlayEnabled(true) }
-            EdgePanelOverlayService.startOrSync(this)
+            scope.launch {
+                val current = prefs.settingsFlow.first()
+                prefs.setGlobalOverlayEnabled(true)
+                val useAccessibilityHost = current.notificationFreeEdgeMode && hasAccessibility
+                if (useAccessibilityHost) {
+                    EdgePanelOverlayService.stop(this@ActionBubbleTileService)
+                } else if (canOverlay) {
+                    EdgePanelOverlayService.startOrSync(this@ActionBubbleTileService)
+                }
+            }
             qsTile?.apply {
                 state = Tile.STATE_ACTIVE
                 updateTile()
@@ -69,7 +81,7 @@ class ActionBubbleTileService : TileService() {
     }
 
     private fun refreshTileState() {
-        val active = EdgePanelOverlayService.isRunning.value && Settings.canDrawOverlays(this)
+        val active = EdgeOverlayStatus.isAnyOverlayActive.value
         qsTile?.apply {
             state = if (active) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
             label = "Action Edge"

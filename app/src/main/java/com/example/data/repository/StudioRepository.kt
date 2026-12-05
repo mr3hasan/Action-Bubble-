@@ -59,7 +59,23 @@ class StudioRepository(private val db: AppDatabase) {
     suspend fun saveColorFontPreset(preset: ColorFontPresetEntity) = colorFontPresetDao.insert(preset)
     suspend fun deleteColorFontPreset(preset: ColorFontPresetEntity) = colorFontPresetDao.delete(preset)
 
-    suspend fun saveClipboardPin(item: ClipboardPinEntity) = clipboardPinDao.insert(item)
+    suspend fun saveClipboardPin(item: ClipboardPinEntity): Long {
+        val trimmed = item.content.trim()
+        val existing = clipboardPinDao.findByContent(trimmed)
+        return if (existing != null) {
+            clipboardPinDao.update(
+                existing.copy(
+                    label = item.label.ifBlank { existing.label },
+                    category = if (item.category != "Auto" && item.category.isNotBlank()) item.category else existing.category,
+                    isPinned = item.isPinned || existing.isPinned,
+                    createdAt = System.currentTimeMillis()
+                )
+            )
+            existing.id
+        } else {
+            clipboardPinDao.insert(item.copy(content = trimmed))
+        }
+    }
     suspend fun updateClipboardPin(item: ClipboardPinEntity) = clipboardPinDao.update(item)
     suspend fun deleteClipboardPin(item: ClipboardPinEntity) = clipboardPinDao.delete(item)
 

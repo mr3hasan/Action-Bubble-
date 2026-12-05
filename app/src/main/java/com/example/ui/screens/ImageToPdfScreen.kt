@@ -33,6 +33,7 @@ import com.example.data.local.OfflineMediaHelper
 import com.example.data.local.PdfDocumentEntity
 import com.example.data.local.VisualMemoryEntity
 import com.example.ui.components.EmptyStudioState
+import com.example.ui.theme.*
 import com.example.ui.components.StudioTopBar
 import java.io.File
 
@@ -81,7 +82,7 @@ fun ImageToPdfScreen(
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopBar(
             title = "Image to PDF",
-            subtitle = "Offline PDF creator & compressor",
+            subtitle = "PDF creator & compressor",
             onBack = onBack
         )
 
@@ -103,7 +104,7 @@ fun ImageToPdfScreen(
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Text("Build Offline PDF", style = MaterialTheme.typography.titleMedium)
+                        Text("Build PDF", style = MaterialTheme.typography.titleMedium)
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -138,7 +139,7 @@ fun ImageToPdfScreen(
 
                         if (selectedQueue.isNotEmpty()) {
                             Text(
-                                text = "Selected Pages (${selectedQueue.size}) — tap × to remove",
+                                text = "Selected (${selectedQueue.size})",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary
                             )
@@ -233,7 +234,7 @@ fun ImageToPdfScreen(
                             } else {
                                 Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
-                                Text("Create Offline PDF (${selectedQueue.size} pages)")
+                                Text("Create PDF (${selectedQueue.size} pages)")
                             }
                         }
                     }
@@ -241,15 +242,15 @@ fun ImageToPdfScreen(
             }
 
             item {
-                Text("Saved Offline PDFs (${exportedPdfs.size})", style = MaterialTheme.typography.titleMedium)
+                Text("Saved PDFs (${exportedPdfs.size})", style = MaterialTheme.typography.titleMedium)
             }
 
             if (exportedPdfs.isEmpty()) {
                 item {
                     EmptyStudioState(
                         icon = Icons.Default.PictureAsPdf,
-                        title = "No PDFs created yet",
-                        tip = "Pick screenshots or photos above to compress and combine them into a clean offline PDF."
+                        title = "No PDFs yet",
+                        tip = ""
                     )
                 }
             } else {

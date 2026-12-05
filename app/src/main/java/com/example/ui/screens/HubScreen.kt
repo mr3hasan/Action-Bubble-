@@ -30,7 +30,6 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.local.*
 import com.example.ui.components.GlassGradientPillButton
-import com.example.ui.components.OfflineBadgeChip
 import com.example.ui.components.StudioModuleCard
 import com.example.ui.components.glassPanelStyle
 import com.example.ui.components.hexToColor
@@ -68,6 +67,7 @@ fun HubScreen(
         val todayStart = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
         routineLogs.filter { it.completedAt >= todayStart }.sumOf { it.minutesSpent }
     }
+    val pinnedClipsCount = remember(clipboardPins) { clipboardPins.count { it.isPinned } }
 
     val g = MaterialTheme.glass
     val focusGoalMins = 60
@@ -91,7 +91,7 @@ fun HubScreen(
                 if (g.isDark) {
                     Image(
                         painter = painterResource(id = R.drawable.img_studio_hero),
-                        contentDescription = "Action Bubble Offline Studio Hero",
+                        contentDescription = "Action Bubble Studio Hero",
                         contentScale = ContentScale.Crop,
                         alpha = 0.24f,
                         modifier = Modifier.matchParentSize()
@@ -118,10 +118,9 @@ fun HubScreen(
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.End,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        OfflineBadgeChip()
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -194,7 +193,7 @@ fun HubScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Today's Focus Progress",
+                                text = "Today's Focus",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -416,10 +415,10 @@ fun HubScreen(
             }
         }
 
-        // Complete Offline Suite Grid
+        // Complete Suite Grid
         item {
             Text(
-                text = "All Offline Modules",
+                text = "All Modules",
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onBackground
             )
@@ -433,7 +432,7 @@ fun HubScreen(
                 ) {
                     StudioModuleCard(
                         title = "Visual Memory",
-                        subtitle = "Offline OCR text, color & tag search",
+                        subtitle = "OCR, colors & tags",
                         icon = Icons.Default.ImageSearch,
                         accentColor = CyanTeal,
                         badgeText = "${visualMemories.size}",
@@ -443,7 +442,7 @@ fun HubScreen(
                     )
                     StudioModuleCard(
                         title = "Voice Recorder",
-                        subtitle = "Offline audio studio & live waveform",
+                        subtitle = "Audio & waveform",
                         icon = Icons.Default.Mic,
                         accentColor = CoralRose,
                         badgeText = "${voiceMemos.size}",
@@ -459,7 +458,7 @@ fun HubScreen(
                 ) {
                     StudioModuleCard(
                         title = "Screen Split & Float",
-                        subtitle = "2-App split, floating apps & dual-pane",
+                        subtitle = "Split & floating apps",
                         icon = Icons.Default.Splitscreen,
                         accentColor = ElectricIndigo,
                         badgeText = "FLOAT",
@@ -469,7 +468,7 @@ fun HubScreen(
                     )
                     StudioModuleCard(
                         title = "Routine Analyzer",
-                        subtitle = "Daily habits, timer & visual analytics",
+                        subtitle = "Habits & timer",
                         icon = Icons.Default.Analytics,
                         accentColor = EmeraldMint,
                         badgeText = "${routines.size} habits",
@@ -485,7 +484,7 @@ fun HubScreen(
                 ) {
                     StudioModuleCard(
                         title = "Measure Mate",
-                        subtitle = "Ruler, Bubble Level, Compass & Protractor",
+                        subtitle = "Ruler, level & compass",
                         icon = Icons.Default.Straighten,
                         accentColor = WarmAmber,
                         badgeText = "4 TOOLS",
@@ -495,7 +494,7 @@ fun HubScreen(
                     )
                     StudioModuleCard(
                         title = "Pattern Lab",
-                        subtitle = "Mobile geometric pattern designer & PNG",
+                        subtitle = "Patterns & PNG",
                         icon = Icons.Default.AutoAwesomeMosaic,
                         accentColor = SkyBlue,
                         badgeText = "DESIGN",
@@ -511,7 +510,7 @@ fun HubScreen(
                 ) {
                     StudioModuleCard(
                         title = "Knowledge Base",
-                        subtitle = "Offline notes, folders & [[backlinks]]",
+                        subtitle = "Notes & [[links]]",
                         icon = Icons.Default.MenuBook,
                         accentColor = SkyBlue,
                         badgeText = "${notes.size}",
@@ -521,7 +520,7 @@ fun HubScreen(
                     )
                     StudioModuleCard(
                         title = "Asset Manager",
-                        subtitle = "Images, voice, PDFs & offline ZIP backup",
+                        subtitle = "Files & ZIP backup",
                         icon = Icons.Default.FolderSpecial,
                         accentColor = CyanTeal,
                         badgeText = "${visualMemories.size + voiceMemos.size + exportedPdfs.size}",
@@ -537,7 +536,7 @@ fun HubScreen(
                 ) {
                     StudioModuleCard(
                         title = "Time Capsule",
-                        subtitle = "Daily repeat reminders & locked capsules",
+                        subtitle = "Reminders & capsules",
                         icon = Icons.Default.HourglassBottom,
                         accentColor = WarmAmber,
                         badgeText = if (sealedCapsulesCount > 0) "$sealedCapsulesCount sealed" else "READY",
@@ -547,7 +546,7 @@ fun HubScreen(
                     )
                     StudioModuleCard(
                         title = "Color & Font Lab",
-                        subtitle = "Harmonies, contrast & font pairing",
+                        subtitle = "Palettes & fonts",
                         icon = Icons.Default.Palette,
                         accentColor = ElectricIndigo,
                         badgeText = "LAB",
@@ -563,17 +562,17 @@ fun HubScreen(
                 ) {
                     StudioModuleCard(
                         title = "Clipboard Pinboard",
-                        subtitle = "Pin snippets, links & 1-tap copy offline",
+                        subtitle = "Pinned clips & links",
                         icon = Icons.Default.ContentPaste,
                         accentColor = SkyBlue,
-                        badgeText = "${clipboardPins.count { it.isPinned }} pinned",
+                        badgeText = "$pinnedClipsCount pinned",
                         tagName = "module_clipboard_pinboard",
                         modifier = Modifier.weight(1f),
                         onClick = { onNavigate(Routes.ROUTE_CLIPBOARD_PINBOARD) }
                     )
                     StudioModuleCard(
                         title = "Image to PDF",
-                        subtitle = "Combine & compress photos into A4 PDF",
+                        subtitle = "Photos to A4 PDF",
                         icon = Icons.Default.PictureAsPdf,
                         accentColor = EmeraldMint,
                         badgeText = if (exportedPdfs.isNotEmpty()) "${exportedPdfs.size} PDF" else "PDF",
@@ -600,7 +599,7 @@ fun HubScreen(
                             color = MaterialTheme.colorScheme.onBackground
                         )
                         TextButton(onClick = { onNavigate(Routes.ROUTE_VISUAL_MEMORY) }) {
-                            Text("Smart Search")
+                            Text("See All")
                         }
                     }
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {

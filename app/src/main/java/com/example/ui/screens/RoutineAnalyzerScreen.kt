@@ -277,7 +277,7 @@ fun RoutineAnalyzerScreen(
                     EmptyStudioState(
                         icon = Icons.Default.EventRepeat,
                         title = "No routines yet",
-                        tip = "Add your morning focus, study, or creative blocks to analyze your daily consistency."
+                        tip = ""
                     )
                 }
             } else {

@@ -11,10 +11,7 @@ import com.example.data.local.PatternPresetEntity
 import com.example.ui.components.StudioModuleCard
 import com.example.ui.components.StudioTopBar
 import com.example.ui.navigation.Routes
-import com.example.ui.theme.CyanTeal
-import com.example.ui.theme.ElectricIndigo
-import com.example.ui.theme.SkyBlue
-import com.example.ui.theme.WarmAmber
+import com.example.ui.theme.*
 
 @Composable
 fun StudioHubScreen(
@@ -23,8 +20,8 @@ fun StudioHubScreen(
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopBar(
-            title = "Creative & Utility Studio",
-            subtitle = "Design patterns, colors, typography & precision tools"
+            title = "Creative Studio",
+            subtitle = "Patterns, colors & precision tools"
         )
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -34,7 +31,7 @@ fun StudioHubScreen(
             item {
                 StudioModuleCard(
                     title = "Pattern Lab",
-                    subtitle = "Mobile geometric pattern designer with 6 symmetry engines, live rotation/density & crisp PNG export.",
+                    subtitle = "Geometric & photo patterns",
                     icon = Icons.Default.AutoAwesomeMosaic,
                     accentColor = SkyBlue,
                     badgeText = "${patterns.size} presets",
@@ -46,7 +43,7 @@ fun StudioHubScreen(
             item {
                 StudioModuleCard(
                     title = "Color & Font Lab",
-                    subtitle = "Generate harmonies, check WCAG contrast, extract image palettes & test English/Bengali font pairings.",
+                    subtitle = "Harmonies, contrast & fonts",
                     icon = Icons.Default.Palette,
                     accentColor = ElectricIndigo,
                     badgeText = "5 FONTS",
@@ -57,8 +54,8 @@ fun StudioHubScreen(
             }
             item {
                 StudioModuleCard(
-                    title = "Measure Mate, Level & Compass",
-                    subtitle = "Calibrated mm/inch ruler, hardware Bubble Level, Magnetic Compass, 0°–180° protractor & unit converter.",
+                    title = "Measure Mate",
+                    subtitle = "Ruler, level, compass & protractor",
                     icon = Icons.Default.Straighten,
                     accentColor = WarmAmber,
                     badgeText = "SENSORS",
@@ -69,8 +66,8 @@ fun StudioHubScreen(
             }
             item {
                 StudioModuleCard(
-                    title = "Screen Split Workspace",
-                    subtitle = "Dual-pane split screen inside Action Bubble! Pair Visual Memory with Notes, Ruler, Voice, or Pattern.",
+                    title = "Screen Split & Float",
+                    subtitle = "2-App split & floating apps",
                     icon = Icons.Default.Splitscreen,
                     accentColor = CyanTeal,
                     badgeText = "DUAL PANE",

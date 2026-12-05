@@ -18,6 +18,8 @@ private val Context.studioDataStore by preferencesDataStore(name = "action_bubbl
 data class StudioSettings(
     val bubbleEnabled: Boolean = true,
     val globalOverlayEnabled: Boolean = false,
+    val notificationFreeEdgeMode: Boolean = true,
+    val vaultLockEnabled: Boolean = false,
     val bubbleActions: List<String> = listOf(
         "SCREENSHOT",
         "VOICE_MEMO",
@@ -45,6 +47,8 @@ class StudioPreferences(private val context: Context) {
     private object Keys {
         val BUBBLE_ENABLED = booleanPreferencesKey("bubble_enabled")
         val GLOBAL_OVERLAY_ENABLED = booleanPreferencesKey("global_overlay_enabled")
+        val NOTIFICATION_FREE_EDGE_MODE = booleanPreferencesKey("notification_free_edge_mode")
+        val VAULT_LOCK_ENABLED = booleanPreferencesKey("vault_lock_enabled")
         val BUBBLE_ACTIONS = stringPreferencesKey("bubble_actions")
         val EDGE_SIDE = stringPreferencesKey("edge_side")
         val EDGE_Y_FRACTION = floatPreferencesKey("edge_y_fraction")
@@ -74,6 +78,8 @@ class StudioPreferences(private val context: Context) {
         StudioSettings(
             bubbleEnabled = prefs[Keys.BUBBLE_ENABLED] ?: true,
             globalOverlayEnabled = prefs[Keys.GLOBAL_OVERLAY_ENABLED] ?: false,
+            notificationFreeEdgeMode = prefs[Keys.NOTIFICATION_FREE_EDGE_MODE] ?: true,
+            vaultLockEnabled = prefs[Keys.VAULT_LOCK_ENABLED] ?: false,
             bubbleActions = actionsRaw.split(",").filter { it.isNotBlank() },
             edgeSide = prefs[Keys.EDGE_SIDE] ?: "LEFT",
             edgeYFraction = (prefs[Keys.EDGE_Y_FRACTION] ?: 0.42f).coerceIn(0.12f, 0.82f),
@@ -99,6 +105,18 @@ class StudioPreferences(private val context: Context) {
     suspend fun setGlobalOverlayEnabled(enabled: Boolean) {
         withContext(NonCancellable) {
             context.studioDataStore.edit { it[Keys.GLOBAL_OVERLAY_ENABLED] = enabled }
+        }
+    }
+
+    suspend fun setNotificationFreeEdgeMode(enabled: Boolean) {
+        withContext(NonCancellable) {
+            context.studioDataStore.edit { it[Keys.NOTIFICATION_FREE_EDGE_MODE] = enabled }
+        }
+    }
+
+    suspend fun setVaultLockEnabled(enabled: Boolean) {
+        withContext(NonCancellable) {
+            context.studioDataStore.edit { it[Keys.VAULT_LOCK_ENABLED] = enabled }
         }
     }
 

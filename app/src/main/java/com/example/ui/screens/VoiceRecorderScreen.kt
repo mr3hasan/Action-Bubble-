@@ -35,8 +35,7 @@ import com.example.data.local.OfflineMediaHelper
 import com.example.data.local.VoiceMemoEntity
 import com.example.ui.components.EmptyStudioState
 import com.example.ui.components.StudioTopBar
-import com.example.ui.theme.CoralRose
-import com.example.ui.theme.CyanTeal
+import com.example.ui.theme.*
 
 @Composable
 fun VoiceRecorderScreen(
@@ -78,7 +77,7 @@ fun VoiceRecorderScreen(
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopBar(
             title = "Voice Recorder",
-            subtitle = "Offline AAC Audio Studio • ${memos.size} clips",
+            subtitle = "${memos.size} clips",
             onBack = onBack
         )
 
@@ -102,7 +101,7 @@ fun VoiceRecorderScreen(
                         ) {
                             Icon(Icons.Default.MicOff, contentDescription = null, tint = CoralRose)
                             Text(
-                                text = "Microphone permission is required to record offline voice memos.",
+                                text = "Microphone access required",
                                 style = MaterialTheme.typography.bodyMedium,
                                 modifier = Modifier.weight(1f)
                             )
@@ -148,7 +147,7 @@ fun VoiceRecorderScreen(
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
                         Text(
-                            text = if (audioState.isRecording) "RECORDING LIVE (OFFLINE)" else "READY TO CAPTURE",
+                            text = if (audioState.isRecording) "RECORDING" else "READY",
                             style = MaterialTheme.typography.labelSmall,
                             color = if (audioState.isRecording) CoralRose else MaterialTheme.colorScheme.primary
                         )
@@ -218,15 +217,15 @@ fun VoiceRecorderScreen(
             }
 
             item {
-                Text("Saved Offline Voice Memos", style = MaterialTheme.typography.titleMedium)
+                Text("Saved Voice Memos", style = MaterialTheme.typography.titleMedium)
             }
 
             if (memos.isEmpty()) {
                 item {
                     EmptyStudioState(
                         icon = Icons.Default.GraphicEq,
-                        title = "No voice memos yet",
-                        tip = "Tap Start Voice Recording above to capture ideas, lectures, or reminders completely offline."
+                        title = "No voice memos",
+                        tip = ""
                     )
                 }
             } else {
@@ -352,8 +351,7 @@ fun VoiceRecorderScreen(
                     OutlinedTextField(
                         value = memoTitle,
                         onValueChange = { memoTitle = it },
-                        label = { Text("Memo Title") },
-                        placeholder = { Text("e.g., Design Idea") },
+                        label = { Text("Title") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -369,7 +367,7 @@ fun VoiceRecorderScreen(
                     OutlinedTextField(
                         value = memoNote,
                         onValueChange = { memoNote = it },
-                        label = { Text("Summary / Notes (optional)") },
+                        label = { Text("Notes") },
                         minLines = 2,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -382,7 +380,7 @@ fun VoiceRecorderScreen(
                     memoTitle = ""
                     memoNote = ""
                 }) {
-                    Text("Save Offline")
+                    Text("Save Memo")
                 }
             }
         )

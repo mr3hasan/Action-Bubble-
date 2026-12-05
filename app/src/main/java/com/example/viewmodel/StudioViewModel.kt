@@ -6,9 +6,11 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.*
 import com.example.data.repository.StudioRepository
+import com.example.overlay.ActionBubbleAccessibilityService
 import com.example.overlay.EdgePanelOverlayService
 import com.example.split.FloatingAppItem
 import com.example.ui.navigation.Routes
+import com.example.widget.ActionBubbleWidgetProvider
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 
@@ -90,18 +92,57 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun setGlobalOverlayEnabled(enabled: Boolean) {
         val app = getApplication<Application>()
         viewModelScope.launch {
-            if (enabled && !Settings.canDrawOverlays(app)) {
+            val currentSettings = prefs.settingsFlow.first()
+            val hasOverlay = Settings.canDrawOverlays(app)
+            val hasAccessibility = ActionBubbleAccessibilityService.isEnabled(app)
+            val canUseAccessibilityHost = currentSettings.notificationFreeEdgeMode && hasAccessibility
+
+            if (enabled && !hasOverlay && !canUseAccessibilityHost) {
                 prefs.setGlobalOverlayEnabled(false)
-                _statusBanner.value = "Grant 'Display over other apps' permission first"
+                _statusBanner.value = "Overlay or Accessibility permission required"
                 return@launch
             }
             prefs.setGlobalOverlayEnabled(enabled)
             if (enabled) {
-                EdgePanelOverlayService.startOrSync(app)
-                _statusBanner.value = "Global Side Edge Panel active across all apps"
+                if (canUseAccessibilityHost) {
+                    EdgePanelOverlayService.stop(app)
+                    _statusBanner.value = "Side Edge active in silent mode"
+                } else if (hasOverlay) {
+                    EdgePanelOverlayService.startOrSync(app)
+                    _statusBanner.value = "Global Side Edge active"
+                }
             } else {
                 EdgePanelOverlayService.stop(app)
-                _statusBanner.value = "Global Side Edge Panel turned off"
+                _statusBanner.value = "Global Side Edge disabled"
+            }
+        }
+    }
+
+    fun setNotificationFreeEdgeMode(enabled: Boolean) {
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            prefs.setNotificationFreeEdgeMode(enabled)
+            val hasAccessibility = ActionBubbleAccessibilityService.isEnabled(app)
+            val currentSettings = prefs.settingsFlow.first()
+            if (enabled && hasAccessibility) {
+                EdgePanelOverlayService.stop(app)
+                if (currentSettings.globalOverlayEnabled) {
+                    _statusBanner.value = "Silent overlay mode enabled"
+                }
+            } else if (!enabled && currentSettings.globalOverlayEnabled && Settings.canDrawOverlays(app)) {
+                EdgePanelOverlayService.startOrSync(app)
+                _statusBanner.value = "Standard overlay mode enabled"
+            }
+        }
+    }
+
+    fun setVaultLockEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefs.setVaultLockEnabled(enabled)
+            _statusBanner.value = if (enabled) {
+                "Vault Lock enabled"
+            } else {
+                "Vault Lock disabled"
             }
         }
     }
@@ -109,10 +150,20 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun syncGlobalOverlay() {
         val app = getApplication<Application>()
         viewModelScope.launch {
-            val enabled = prefs.settingsFlow.first().globalOverlayEnabled
-            if (enabled && Settings.canDrawOverlays(app)) {
-                EdgePanelOverlayService.startOrSync(app)
-            } else if (!enabled && EdgePanelOverlayService.isRunning.value) {
+            val currentSettings = prefs.settingsFlow.first()
+            val hasOverlay = Settings.canDrawOverlays(app)
+            val hasAccessibility = ActionBubbleAccessibilityService.isEnabled(app)
+            val useAccessibilityHost = currentSettings.notificationFreeEdgeMode && hasAccessibility
+
+            if (currentSettings.globalOverlayEnabled) {
+                if (useAccessibilityHost) {
+                    EdgePanelOverlayService.stop(app)
+                } else if (hasOverlay) {
+                    EdgePanelOverlayService.startOrSync(app)
+                } else {
+                    EdgePanelOverlayService.stop(app)
+                }
+            } else {
                 EdgePanelOverlayService.stop(app)
             }
         }
@@ -170,7 +221,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     current.add(actionKey)
                     prefs.setBubbleActions(current)
                 } else {
-                    _statusBanner.value = "Maximum $MAX_EDGE_PANEL_ACTIONS actions in Side Panel — remove one first"
+                    _statusBanner.value = "Maximum $MAX_EDGE_PANEL_ACTIONS tools in Side Panel"
                 }
             }
         }
@@ -251,14 +302,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             repository.saveMiniWorkflow(
                 MiniWorkflowEntity(
                     name = name.trim(),
-                    description = description.trim().ifBlank { "${steps.size}-step offline workflow" },
+                    description = description.trim().ifBlank { "${steps.size}-step workflow" },
                     iconKey = iconKey,
                     accentHex = accentHex,
                     stepsCsv = steps.joinToString("|"),
                     isPinnedToBubble = pinToBubble
                 )
             )
-            _statusBanner.value = "Workflow '$name' saved offline"
+            _statusBanner.value = "Workflow '$name' saved"
         }
     }
 
@@ -277,7 +328,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     tagsCsv = "bubble,quick"
                 )
             )
-            _statusBanner.value = "Saved to Personal Knowledge Base"
+            ActionBubbleWidgetProvider.refreshAll(getApplication())
+            _statusBanner.value = "Saved to Knowledge Base"
         }
     }
 

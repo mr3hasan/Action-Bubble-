@@ -165,7 +165,7 @@ class KnowledgePlannerViewModel(application: Application) : AndroidViewModel(app
                     )
                 )
             }
-            _message.value = "Saved to Personal Knowledge Base"
+            _message.value = "Saved to Knowledge Base"
         }
     }
 
@@ -205,14 +205,14 @@ class KnowledgePlannerViewModel(application: Application) : AndroidViewModel(app
                 context = getApplication(),
                 id = id.toInt(),
                 title = if (type == "CAPSULE") "Time Capsule Ready: $title" else "Reminder: $title",
-                body = if (type == "CAPSULE") "Your sealed message is ready to unlock!" else body.ifBlank { title },
+                body = if (type == "CAPSULE") "Sealed capsule ready to unlock" else body.ifBlank { title },
                 triggerAtMillis = triggerAt,
                 repeatDaily = repeatDaily
             )
             _message.value = if (type == "CAPSULE") {
-                "Time Capsule sealed!"
+                "Time Capsule sealed"
             } else {
-                "Offline reminder scheduled"
+                "Reminder scheduled"
             }
         }
     }

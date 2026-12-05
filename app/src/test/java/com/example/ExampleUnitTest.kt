@@ -1,6 +1,7 @@
 package com.example
 
 import com.example.data.local.OfflineMediaHelper
+import com.example.overlay.MiniPadCalculatorEngine
 import com.example.ui.components.routeForStep
 import com.example.ui.components.stepDisplayName
 import com.example.ui.navigation.Routes
@@ -23,8 +24,28 @@ class ExampleUnitTest {
         assertEquals(Routes.ROUTE_CLIPBOARD_PINBOARD, routeForStep("OPEN_CLIPBOARD"))
         assertEquals(Routes.ROUTE_IMAGE_TO_PDF, routeForStep("OPEN_IMAGE_PDF"))
         assertNull(routeForStep("LOG_FOCUS_ROUTINE"))
-        assertEquals("Launch Screen Split Workspace", stepDisplayName("OPEN_SCREEN_SPLIT"))
-        assertEquals("Open Clipboard Pinboard", stepDisplayName("OPEN_CLIPBOARD"))
-        assertEquals("Open Image to PDF", stepDisplayName("OPEN_IMAGE_PDF"))
+        assertEquals("Screen Split", stepDisplayName("OPEN_SCREEN_SPLIT"))
+        assertEquals("Clipboard Pinboard", stepDisplayName("OPEN_CLIPBOARD"))
+        assertEquals("Image to PDF", stepDisplayName("OPEN_IMAGE_PDF"))
+    }
+
+    @Test
+    fun miniPadCalculator_evaluatesExpressionsAndPrecedence() {
+        assertEquals("24", MiniPadCalculatorEngine.evaluateExpression("12+3*4"))
+        assertEquals("25", MiniPadCalculatorEngine.evaluateExpression("100÷4"))
+        assertEquals("3.75", MiniPadCalculatorEngine.evaluateExpression("15×0.25"))
+        assertEquals("1.5", MiniPadCalculatorEngine.evaluateExpression("150%"))
+        assertEquals("Error", MiniPadCalculatorEngine.evaluateExpression("10/0"))
+        assertEquals("25:00", MiniPadCalculatorEngine.formatCountdown(1500))
+        assertEquals("01:05", MiniPadCalculatorEngine.formatCountdown(65))
+    }
+
+    @Test
+    fun miniPadCalculator_tokenAppendingPreventsInvalidInput() {
+        assertEquals("12+", MiniPadCalculatorEngine.appendToken("12*", "+"))
+        assertEquals("0.", MiniPadCalculatorEngine.appendToken("", "."))
+        assertEquals("12.34", MiniPadCalculatorEngine.appendToken("12.34", "."))
+        assertEquals("12", MiniPadCalculatorEngine.appendToken("123", "⌫"))
+        assertEquals("", MiniPadCalculatorEngine.appendToken("123", "C"))
     }
 }

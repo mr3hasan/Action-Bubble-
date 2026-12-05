@@ -30,6 +30,7 @@ import com.example.data.local.KnowledgeNoteEntity
 import com.example.data.local.OfflineMediaHelper
 import com.example.ui.components.EmptyStudioState
 import com.example.ui.components.StudioTopBar
+import com.example.ui.theme.*
 
 private val KnowledgeFolders = listOf("All", "Ideas", "Guides", "Study", "Snippets", "Quick Notes", "Clipboard Clips")
 
@@ -80,7 +81,7 @@ fun KnowledgeBaseScreen(
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopBar(
             title = "Personal Knowledge Base",
-            subtitle = "${notes.size} offline notes & interactive [[backlinks]]",
+            subtitle = "${notes.size} notes",
             onBack = onBack,
             actions = {
                 IconButton(
@@ -105,7 +106,7 @@ fun KnowledgeBaseScreen(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                placeholder = { Text("Search notes, [[backlinks]], #tags...") },
+                placeholder = { Text("Search notes...") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 trailingIcon = {
                     if (searchQuery.isNotEmpty()) {
@@ -134,9 +135,9 @@ fun KnowledgeBaseScreen(
             if (filteredNotes.isEmpty()) {
                 EmptyStudioState(
                     icon = Icons.Default.MenuBook,
-                    title = "No notes match",
-                    tip = "Capture ideas, study notes, or code snippets offline and link concepts with [[Wiki Links]].",
-                    actionLabel = "Create Note",
+                    title = "No notes found",
+                    tip = "",
+                    actionLabel = "New Note",
                     onAction = {
                         editingNote = null
                         prefillTitle = ""
@@ -271,7 +272,7 @@ fun KnowledgeBaseScreen(
 
                     if (outgoingLinks.isNotEmpty()) {
                         HorizontalDivider()
-                        Text("Linked Notes (Tap to open or create)", style = MaterialTheme.typography.labelLarge)
+                        Text("Linked Notes", style = MaterialTheme.typography.labelLarge)
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(outgoingLinks) { link ->
                                 AssistChip(
@@ -357,7 +358,7 @@ fun KnowledgeBaseScreen(
                     OutlinedTextField(
                         value = content,
                         onValueChange = { content = it },
-                        label = { Text("Content (use [[Topic]] for backlinks)") },
+                        label = { Text("Content") },
                         minLines = 5,
                         maxLines = 9,
                         modifier = Modifier.fillMaxWidth()
@@ -365,7 +366,7 @@ fun KnowledgeBaseScreen(
                     OutlinedTextField(
                         value = tags,
                         onValueChange = { tags = it },
-                        label = { Text("Tags (comma-separated)") },
+                        label = { Text("Tags") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )

@@ -24,7 +24,7 @@ import kotlinx.coroutines.launch
         ClipboardPinEntity::class,
         PdfDocumentEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -79,6 +79,12 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE pattern_presets ADD COLUMN sourceImagePath TEXT")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -86,7 +92,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "action_bubble_offline.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .addCallback(object : Callback() {
                         override fun onCreate(db: SupportSQLiteDatabase) {
                             super.onCreate(db)
@@ -136,7 +142,7 @@ abstract class AppDatabase : RoomDatabase() {
             db.miniWorkflowDao().insert(
                 MiniWorkflowEntity(
                     name = "Quick Capture Flow",
-                    description = "Snap or annotate an image, then jot a linked Knowledge Note.",
+                    description = "Visual capture and linked note",
                     iconKey = "camera",
                     accentHex = "#00E5C3",
                     stepsCsv = "OPEN_VISUAL_MEMORY|OPEN_KNOWLEDGE_BASE",
@@ -146,7 +152,7 @@ abstract class AppDatabase : RoomDatabase() {
             db.miniWorkflowDao().insert(
                 MiniWorkflowEntity(
                     name = "Deep Focus Sprint",
-                    description = "Log routine session and launch split workspace with notes.",
+                    description = "Log focus and open split",
                     iconKey = "timer",
                     accentHex = "#7C6BFF",
                     stepsCsv = "LOG_FOCUS_ROUTINE|OPEN_SCREEN_SPLIT",
@@ -156,7 +162,7 @@ abstract class AppDatabase : RoomDatabase() {
             db.miniWorkflowDao().insert(
                 MiniWorkflowEntity(
                     name = "Design Studio Prep",
-                    description = "Open Color & Font Lab and jump into Pattern Lab canvas.",
+                    description = "Color lab and pattern canvas",
                     iconKey = "palette",
                     accentHex = "#FFB347",
                     stepsCsv = "OPEN_COLOR_FONT_LAB|OPEN_PATTERN_LAB",
@@ -194,10 +200,10 @@ abstract class AppDatabase : RoomDatabase() {
 
             db.knowledgeNoteDao().insert(
                 KnowledgeNoteEntity(
-                    title = "Action Bubble Offline Guide",
-                    content = "Welcome to your 100% offline workbench!\n\n• Drag the floating Action Bubble anywhere on screen and tap to launch quick tools.\n• Use [[Visual Memory]] to import & search screenshots by tags or dominant color.\n• Use [[Screen Split]] for dual-pane multitasking.\n• Seal future thoughts inside [[Time Capsule]].",
-                    folder = "Guides",
-                    tagsCsv = "offline,guide,workflow",
+                    title = "Workspace Index",
+                    content = "[[Visual Memory]]\n[[Screen Split]]\n[[Time Capsule]]",
+                    folder = "Ideas",
+                    tagsCsv = "workspace",
                     isPinned = true
                 )
             )

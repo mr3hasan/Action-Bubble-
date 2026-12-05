@@ -30,6 +30,7 @@ import com.example.data.local.VisualMemoryEntity
 import com.example.data.local.VoiceMemoEntity
 import com.example.ui.components.EmptyStudioState
 import com.example.ui.components.StudioTopBar
+import com.example.ui.theme.*
 import java.io.File
 
 private sealed interface UnifiedAsset {
@@ -153,7 +154,7 @@ fun AssetManagerScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column {
-                                Text("Offline Vault Footprint", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                Text("Vault Footprint", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                                 Text(
                                     text = OfflineMediaHelper.formatFileSize(totalBytes),
                                     style = MaterialTheme.typography.headlineMedium
@@ -202,7 +203,7 @@ fun AssetManagerScreen(
                 OutlinedTextField(
                     value = search,
                     onValueChange = { search = it },
-                    placeholder = { Text("Filter images, PDFs, audio & patterns...") },
+                    placeholder = { Text("Search assets...") },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                     singleLine = true,
                     shape = RoundedCornerShape(16.dp),
@@ -228,8 +229,8 @@ fun AssetManagerScreen(
                 item {
                     EmptyStudioState(
                         icon = Icons.Default.FolderOpen,
-                        title = "Vault is empty",
-                        tip = "Import screenshots, create PDFs, export Pattern Lab PNGs, or record Voice Memos to manage all assets here."
+                        title = "No assets",
+                        tip = ""
                     )
                 }
             } else {

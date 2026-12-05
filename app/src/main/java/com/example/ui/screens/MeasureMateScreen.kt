@@ -50,7 +50,7 @@ fun MeasureMateScreen(onBack: () -> Unit) {
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopBar(
             title = "Measure Mate",
-            subtitle = "Ruler, Bubble Level, Compass & Protractor",
+            subtitle = "Precision Tools",
             onBack = onBack
         )
 
@@ -506,15 +506,6 @@ fun CalibratedRulerPane(modifier: Modifier = Modifier) {
                     )
                 }
             }
-
-            Text(
-                text = "Drag either line to measure physical objects on screen",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(10.dp)
-            )
         }
     }
 }
@@ -671,7 +662,7 @@ private fun UnitsAndBpmPane(modifier: Modifier = Modifier) {
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("Quick Offline Unit Converter", style = MaterialTheme.typography.titleMedium)
+                    Text("Quick Unit Converter", style = MaterialTheme.typography.titleMedium)
                     OutlinedTextField(
                         value = inputStr,
                         onValueChange = { inputStr = it },

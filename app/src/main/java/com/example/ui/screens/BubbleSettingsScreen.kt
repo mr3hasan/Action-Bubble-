@@ -1,7 +1,9 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.app.Activity
 import android.app.StatusBarManager
+import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -22,14 +24,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowDownward
-import androidx.compose.material.icons.filled.ArrowUpward
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Layers
-import androidx.compose.material.icons.filled.RestartAlt
-import androidx.compose.material.icons.filled.Widgets
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -45,17 +40,25 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.local.StudioSettings
+import com.example.overlay.ActionBubbleAccessibilityService
+import com.example.overlay.EdgePanelOverlayService
+import com.example.security.VaultAuthHelper
 import com.example.tile.ActionBubbleTileService
 import com.example.ui.components.StudioTopBar
 import com.example.ui.components.glassPanelStyle
 import com.example.ui.components.hexToColor
 import com.example.ui.components.iconForBubbleAction
-import com.example.ui.theme.glass
+import com.example.ui.theme.*
 import com.example.viewmodel.AllBubbleActions
 import com.example.viewmodel.MAX_EDGE_PANEL_ACTIONS
 import com.example.viewmodel.MIN_EDGE_PANEL_ACTIONS
+import com.example.widget.ActionBubbleWidgetProvider
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -66,6 +69,8 @@ fun BubbleSettingsScreen(
     onBack: () -> Unit,
     onToggleBubble: (Boolean) -> Unit,
     onToggleGlobalOverlay: (Boolean) -> Unit = {},
+    onToggleNotificationFreeMode: (Boolean) -> Unit = {},
+    onToggleVaultLock: (Boolean) -> Unit = {},
     onSetEdgeSide: (String) -> Unit,
     onToggleAction: (String) -> Unit,
     onMoveAction: (String, Int) -> Unit = { _, _ -> },
@@ -77,7 +82,25 @@ fun BubbleSettingsScreen(
     onSetPanelDisplayMode: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val autoPasteConnected by ActionBubbleAccessibilityService.isConnected.collectAsStateWithLifecycle()
     var hasOverlayPermission by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
+    var hasAutoPastePermission by remember { mutableStateOf(ActionBubbleAccessibilityService.isEnabled(context)) }
+
+    LaunchedEffect(autoPasteConnected) {
+        hasAutoPastePermission = autoPasteConnected || ActionBubbleAccessibilityService.isEnabled(context)
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasOverlayPermission = Settings.canDrawOverlays(context)
+                hasAutoPastePermission = ActionBubbleAccessibilityService.isEnabled(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val overlayPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -103,6 +126,12 @@ fun BubbleSettingsScreen(
     }
 
     fun enableGlobalOverlayWithPermission() {
+        val currentAutoPaste = ActionBubbleAccessibilityService.isEnabled(context)
+        if (currentAutoPaste && settings.notificationFreeEdgeMode) {
+            hasAutoPastePermission = true
+            onToggleGlobalOverlay(true)
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
             != PackageManager.PERMISSION_GRANTED
@@ -122,6 +151,38 @@ fun BubbleSettingsScreen(
         }
     }
 
+    fun openSystemOverlaySettings() {
+        val intent = Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:${context.packageName}")
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(intent) }
+    }
+
+    fun openEdgeNotificationChannelSettings() {
+        val channelIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                putExtra(Settings.EXTRA_CHANNEL_ID, EdgePanelOverlayService.CHANNEL_ID)
+            }
+        } else {
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+        }
+        runCatching {
+            context.startActivity(channelIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure {
+            val fallback = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { context.startActivity(fallback) }
+        }
+    }
+
+    val usingAccessibilityHost = hasAutoPastePermission && settings.notificationFreeEdgeMode
+    val canRunGlobalOverlay = hasOverlayPermission || usingAccessibilityHost
+    val isGlobalOverlayActive = settings.globalOverlayEnabled && canRunGlobalOverlay
+
     val activeDefinitions = remember(settings.bubbleActions) {
         settings.bubbleActions.mapNotNull { key -> AllBubbleActions.firstOrNull { it.key == key } }
     }
@@ -131,8 +192,8 @@ fun BubbleSettingsScreen(
 
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopBar(
-            title = "Side Edge Action Panel",
-            subtitle = "System-wide overlay, floating apps & quick tools",
+            title = "Side Edge Panel",
+            subtitle = "Overlay, handle & quick tools",
             onBack = onBack,
             actions = {
                 IconButton(
@@ -156,7 +217,7 @@ fun BubbleSettingsScreen(
                         .fillMaxWidth()
                         .glassPanelStyle(
                             cornerRadius = 22.dp,
-                            accentTint = if (settings.globalOverlayEnabled && hasOverlayPermission) MaterialTheme.colorScheme.primary else null
+                            accentTint = if (isGlobalOverlayActive) MaterialTheme.colorScheme.primary else null
                         )
                 ) {
                     Column(
@@ -179,17 +240,23 @@ fun BubbleSettingsScreen(
                                 Column {
                                     Text("Work Over All Apps", style = MaterialTheme.typography.titleMedium)
                                     Text(
-                                        if (hasOverlayPermission)
-                                            "Overlay granted — Side Edge & Floating Pad work over any app"
-                                        else
-                                            "Grant 'Display over other apps' so Edge Panel works everywhere",
+                                        when {
+                                            isGlobalOverlayActive && usingAccessibilityHost ->
+                                                "Active (Silent)"
+                                            isGlobalOverlayActive ->
+                                                "Active (Overlay)"
+                                            canRunGlobalOverlay ->
+                                                "Inactive"
+                                            else ->
+                                                "Requires Overlay or Accessibility"
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
                             Switch(
-                                checked = settings.globalOverlayEnabled && hasOverlayPermission,
+                                checked = isGlobalOverlayActive,
                                 onCheckedChange = { checked ->
                                     if (checked) enableGlobalOverlayWithPermission()
                                     else onToggleGlobalOverlay(false)
@@ -202,12 +269,12 @@ fun BubbleSettingsScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            if (!hasOverlayPermission) {
+                            if (!canRunGlobalOverlay) {
                                 Button(
                                     onClick = { enableGlobalOverlayWithPermission() },
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Text("Grant Overlay Permission")
+                                    Text("Grant Overlay")
                                 }
                             }
                             OutlinedButton(
@@ -221,17 +288,17 @@ fun BubbleSettingsScreen(
                                             ContextCompat.getMainExecutor(context)
                                         ) { status ->
                                             val msg = when (status) {
-                                                StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED -> "Added 'Action Edge' Quick Settings tile!"
-                                                StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED -> "'Action Edge' tile is already in Quick Settings"
-                                                else -> "Drag 'Action Edge' from Quick Settings edit menu"
+                                                StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED -> "Quick Tile added"
+                                                StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED -> "Quick Tile already added"
+                                                else -> "Add Action Edge in Quick Settings"
                                             }
                                             Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                         }
                                     } else {
                                         Toast.makeText(
                                             context,
-                                            "Pull down Quick Settings → Edit → drag 'Action Edge'",
-                                            Toast.LENGTH_LONG
+                                            "Add Action Edge in Quick Settings",
+                                            Toast.LENGTH_SHORT
                                         ).show()
                                     }
                                 },
@@ -241,6 +308,325 @@ fun BubbleSettingsScreen(
                                 Spacer(Modifier.width(6.dp))
                                 Text("Add Quick Tile")
                             }
+                        }
+                    }
+                }
+            }
+
+            // Hide Persistent System & Service Notifications Card
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .glassPanelStyle(
+                            cornerRadius = 22.dp,
+                            accentTint = if (usingAccessibilityHost) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary
+                        )
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.NotificationsOff,
+                                    contentDescription = null,
+                                    tint = if (usingAccessibilityHost) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary
+                                )
+                                Column {
+                                    Text("Hide Persistent Notifications", style = MaterialTheme.typography.titleMedium)
+                                    Text(
+                                        if (usingAccessibilityHost) "Active" else "Accessibility overlay mode",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = settings.notificationFreeEdgeMode,
+                                onCheckedChange = { checked ->
+                                    onToggleNotificationFreeMode(checked)
+                                    if (checked && !hasAutoPastePermission) {
+                                        Toast.makeText(
+                                            context,
+                                            "Enable Action Bubble in Accessibility",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                        ActionBubbleAccessibilityService.openAccessibilitySettings(context)
+                                    }
+                                },
+                                modifier = Modifier.testTag("switch_notification_free_mode")
+                            )
+                        }
+
+                        if (settings.notificationFreeEdgeMode && !hasAutoPastePermission) {
+                            Button(
+                                onClick = { ActionBubbleAccessibilityService.openAccessibilitySettings(context) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("enable_notification_free_accessibility_btn")
+                            ) {
+                                Text("Enable Accessibility")
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { openSystemOverlaySettings() },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("open_system_overlay_settings_btn")
+                            ) {
+                                Text("Overlay Settings", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            OutlinedButton(
+                                onClick = { openEdgeNotificationChannelSettings() },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("open_edge_notification_settings_btn")
+                            ) {
+                                Text("Alert Settings", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                val appInfoIntent = Intent(
+                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.parse("package:${context.packageName}")
+                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                runCatching { context.startActivity(appInfoIntent) }
+                                Toast.makeText(
+                                    context,
+                                    "Set Battery to Unrestricted",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("open_battery_keepalive_btn")
+                        ) {
+                            Text("Battery & Autostart")
+                        }
+                    }
+                }
+            }
+
+            // 1-Tap Auto-Paste Accessibility Card
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .glassPanelStyle(
+                            cornerRadius = 22.dp,
+                            accentTint = if (hasAutoPastePermission) MaterialTheme.colorScheme.primary else null
+                        )
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ContentPasteGo,
+                                contentDescription = null,
+                                tint = if (hasAutoPastePermission) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("1-Tap Auto-Paste", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    text = if (hasAutoPastePermission) "Active" else "Accessibility permission required",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        if (hasAutoPastePermission) {
+                            OutlinedButton(
+                                onClick = { ActionBubbleAccessibilityService.openAccessibilitySettings(context) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("manage_auto_paste_btn")
+                            ) {
+                                Text("Manage Accessibility")
+                            }
+                        } else {
+                            Button(
+                                onClick = { ActionBubbleAccessibilityService.openAccessibilitySettings(context) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("enable_auto_paste_btn")
+                            ) {
+                                Text("Enable Auto-Paste")
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                val confirmDisableVaultLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.StartActivityForResult()
+                ) { res ->
+                    if (res.resultCode == Activity.RESULT_OK) {
+                        onToggleVaultLock(false)
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .glassPanelStyle(
+                            cornerRadius = 22.dp,
+                            accentTint = if (settings.vaultLockEnabled) MaterialTheme.colorScheme.primary else null
+                        )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (settings.vaultLockEnabled) AppIcons.VerifiedUser else AppIcons.Fingerprint,
+                                contentDescription = null,
+                                tint = if (settings.vaultLockEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary
+                            )
+                            Column {
+                                Text("Private Vault Lock", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    text = if (settings.vaultLockEnabled) "Active" else "Biometric or PIN lock",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = settings.vaultLockEnabled,
+                            onCheckedChange = { checked ->
+                                if (checked) {
+                                    if (!VaultAuthHelper.canAuthenticateWithDevice(context)) {
+                                        Toast.makeText(
+                                            context,
+                                            "Screen lock not configured",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                        VaultAuthHelper.openDeviceSecuritySettings(context)
+                                    } else {
+                                        onToggleVaultLock(true)
+                                    }
+                                } else {
+                                    if (VaultAuthHelper.canAuthenticateWithDevice(context)) {
+                                        VaultAuthHelper.authenticateVault(
+                                            context = context,
+                                            title = "Disable Vault Lock",
+                                            subtitle = "Verify identity",
+                                            onSuccess = { onToggleVaultLock(false) },
+                                            onFallbackConfirmIntent = { confirmDisableVaultLauncher.launch(it) },
+                                            onError = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
+                                        )
+                                    } else {
+                                        onToggleVaultLock(false)
+                                    }
+                                }
+                            },
+                            modifier = Modifier.testTag("settings_switch_vault_lock")
+                        )
+                    }
+                }
+            }
+
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .glassPanelStyle(cornerRadius = 22.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Widgets,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Home Screen Widget", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    "Quick launcher shortcuts",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                    val awm = AppWidgetManager.getInstance(context)
+                                    val provider = ComponentName(context, ActionBubbleWidgetProvider::class.java)
+                                    if (awm != null && awm.isRequestPinAppWidgetSupported) {
+                                        val ok = awm.requestPinAppWidget(provider, null, null)
+                                        if (!ok) {
+                                            Toast.makeText(
+                                                context,
+                                                "Add from launcher Widgets menu",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    } else {
+                                        Toast.makeText(
+                                            context,
+                                            "Add from launcher Widgets menu",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                } else {
+                                    Toast.makeText(
+                                        context,
+                                        "Add from launcher Widgets menu",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("pin_home_widget_btn")
+                        ) {
+                            Icon(Icons.Default.Widgets, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Add Widget")
                         }
                     }
                 }
@@ -262,7 +648,7 @@ fun BubbleSettingsScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("In-App Side Edge Handle", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                "Slim edge tab inside Action Bubble workspace",
+                                "Workspace edge tab",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -417,55 +803,43 @@ fun BubbleSettingsScreen(
                                             .clip(CircleShape)
                                             .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f))
                                     )
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth(0.70f)
-                                            .height(10.dp)
-                                            .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
-                                    )
-                                    Text(
-                                        text = "Simulated app screen behind Edge Handle",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
-                                    )
-                                }
-
-                                // Live Edge Handle Bar
                                 Box(
                                     modifier = Modifier
-                                        .align(if (settings.edgeSide == "LEFT") Alignment.CenterStart else Alignment.CenterEnd)
-                                        .padding(horizontal = 3.dp)
-                                        .alpha(sliderOpacity.coerceIn(0.10f, 1.0f))
-                                        .width(sliderWidth.coerceIn(3f, 10f).dp)
-                                        .height(sliderHeight.coerceIn(36f, 96f).dp)
+                                        .fillMaxWidth(0.70f)
+                                        .height(10.dp)
                                         .clip(CircleShape)
-                                        .background(previewBrush)
-                                        .border(0.5.dp, Color.White.copy(alpha = 0.5f), CircleShape)
+                                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
                                 )
                             }
-                        }
 
-                        // Edge Handle Opacity (10% - 100%)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column {
-                                Text("Edge Handle Opacity", style = MaterialTheme.typography.titleMedium)
-                                Text(
-                                    "Adjust only the edge tab transparency (down to 10%)",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Text(
-                                text = "${(sliderOpacity * 100).roundToInt()}%",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary
+                            // Live Edge Handle Bar
+                            Box(
+                                modifier = Modifier
+                                    .align(if (settings.edgeSide == "LEFT") Alignment.CenterStart else Alignment.CenterEnd)
+                                    .padding(horizontal = 3.dp)
+                                    .alpha(sliderOpacity.coerceIn(0.10f, 1.0f))
+                                    .width(sliderWidth.coerceIn(3f, 10f).dp)
+                                    .height(sliderHeight.coerceIn(36f, 96f).dp)
+                                    .clip(CircleShape)
+                                    .background(previewBrush)
+                                    .border(0.5.dp, Color.White.copy(alpha = 0.5f), CircleShape)
                             )
                         }
+                    }
+
+                    // Edge Handle Opacity (10% - 100%)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Edge Handle Opacity", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            text = "${(sliderOpacity * 100).roundToInt()}%",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                         Slider(
                             value = sliderOpacity,
                             onValueChange = { next ->
@@ -704,17 +1078,10 @@ fun BubbleSettingsScreen(
             }
 
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = "Active in Side Panel (${activeDefinitions.size}/$MAX_EDGE_PANEL_ACTIONS)",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Text(
-                        text = "Use ↑ ↓ to reorder or × to remove an option",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                Text(
+                    text = "Active Tools (${activeDefinitions.size}/$MAX_EDGE_PANEL_ACTIONS)",
+                    style = MaterialTheme.typography.titleMedium
+                )
             }
 
             itemsIndexed(activeDefinitions, key = { _, item -> "active_${item.key}" }) { index, action ->
@@ -804,17 +1171,10 @@ fun BubbleSettingsScreen(
             }
 
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = "Other Tools (Tap + to Add)",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Text(
-                        text = "Swap any of these tools into your Side Action Panel",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                Text(
+                    text = "Available Tools",
+                    style = MaterialTheme.typography.titleMedium
+                )
             }
 
             items(availableDefinitions, key = { "avail_${it.key}" }) { action ->

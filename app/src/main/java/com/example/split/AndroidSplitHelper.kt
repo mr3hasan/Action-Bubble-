@@ -11,6 +11,9 @@ import android.graphics.Canvas
 import android.graphics.Rect
 import android.graphics.drawable.Drawable
 import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.view.Display
 import android.view.WindowManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -50,6 +53,8 @@ sealed class FloatingLaunchResult {
 
 object AndroidSplitHelper {
 
+    private const val WINDOWING_MODE_FREEFORM = 5
+
     fun Context.findActivity(): Activity? {
         var ctx: Context? = this
         while (ctx is ContextWrapper) {
@@ -57,6 +62,33 @@ object AndroidSplitHelper {
             ctx = ctx.baseContext
         }
         return null
+    }
+
+    fun isFreeformSupported(context: Context): Boolean {
+        if (context.packageManager.hasSystemFeature(PackageManager.FEATURE_FREEFORM_WINDOW_MANAGEMENT)) {
+            return true
+        }
+        val devFreeform = runCatching {
+            Settings.Global.getInt(context.contentResolver, "enable_freeform_support", 0) == 1
+        }.getOrDefault(false)
+        val systemFreeform = runCatching {
+            Settings.Global.getInt(context.contentResolver, "freeform_window_management", 0) == 1
+        }.getOrDefault(false)
+        return devFreeform || systemFreeform
+    }
+
+    fun openFreeformDeveloperSettings(context: Context): Boolean {
+        val candidates = listOf(
+            Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS),
+            Intent(Settings.ACTION_DEVICE_INFO_SETTINGS),
+            Intent(Settings.ACTION_SETTINGS)
+        )
+        for (intent in candidates) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val started = runCatching { context.startActivity(intent) }.isSuccess
+            if (started) return true
+        }
+        return false
     }
 
     suspend fun loadLaunchableApps(context: Context): List<InstalledAppInfo> = withContext(Dispatchers.IO) {
@@ -101,10 +133,10 @@ object AndroidSplitHelper {
             )
             context.startActivity(launchIntent)
             if (inMultiWindow) {
-                SplitLaunchResult.LaunchedAdjacent("Opened $appLabel in adjacent split pane")
+                SplitLaunchResult.LaunchedAdjacent("Opened $appLabel in split view")
             } else {
                 SplitLaunchResult.RequiresSystemSplitHint(
-                    "Launched $appLabel with Split Adjacent flag. On phones, open Recents → tap app icon → Split screen first for dual-window pairing."
+                    "Split-screen required for $appLabel"
                 )
             }
         }.getOrElse {
@@ -146,10 +178,10 @@ object AndroidSplitHelper {
             }
 
             if (inMultiWindow) {
-                SplitLaunchResult.LaunchedAdjacent("Split launched: $primaryLabel + $secondaryLabel")
+                SplitLaunchResult.LaunchedAdjacent("Split: $primaryLabel + $secondaryLabel")
             } else {
                 SplitLaunchResult.RequiresSystemSplitHint(
-                    "Sent split launch for $primaryLabel & $secondaryLabel. Put Action Bubble in Android Split Screen from Recents for instant 2-app side-by-side."
+                    "Open in Android Split-Screen"
                 )
             }
         }.getOrElse {
@@ -177,43 +209,49 @@ object AndroidSplitHelper {
             }
 
             val (wFrac, hFrac) = when (sizePreset) {
-                "SMALL" -> 0.68f to 0.48f
-                "TALL" -> 0.84f to 0.74f
-                else -> 0.78f to 0.58f
+                "SMALL" -> 0.68f to 0.46f
+                "TALL" -> 0.84f to 0.72f
+                else -> 0.78f to 0.56f
             }
             val winW = (screenRect.width() * wFrac).toInt().coerceAtLeast(360)
             val winH = (screenRect.height() * hFrac).toInt().coerceAtLeast(420)
             val left = ((screenRect.width() - winW) / 2).coerceAtLeast(24)
-            val top = ((screenRect.height() - winH) / 2).coerceAtLeast(60)
+            val top = ((screenRect.height() - winH) / 2).coerceAtLeast(72)
             val bounds = Rect(left, top, left + winW, top + winH)
 
+            var freeformSetViaMethod = false
             val options = ActivityOptions.makeBasic().apply {
                 setLaunchBounds(bounds)
-                // Attempt Android freeform windowing mode (WINDOWING_MODE_FREEFORM = 5)
-                runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    setLaunchDisplayId(Display.DEFAULT_DISPLAY)
+                }
+                // Request Android freeform windowing mode (WINDOWING_MODE_FREEFORM = 5)
+                freeformSetViaMethod = runCatching {
                     val method = ActivityOptions::class.java.getMethod(
                         "setLaunchWindowingMode",
                         Int::class.javaPrimitiveType
                     )
-                    method.invoke(this, 5)
-                }
+                    method.invoke(this, WINDOWING_MODE_FREEFORM)
+                    true
+                }.getOrDefault(false)
+            }
+            val bundle = options.toBundle() ?: Bundle()
+            if (!freeformSetViaMethod) {
+                bundle.putInt("android.activity.windowingMode", WINDOWING_MODE_FREEFORM)
             }
 
+            // IMPORTANT: Do NOT add FLAG_ACTIVITY_LAUNCH_ADJACENT here — that flag triggers Split Screen!
             launchIntent.addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
-                    Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
-                    Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT
+                    Intent.FLAG_ACTIVITY_MULTIPLE_TASK
             )
-            context.startActivity(launchIntent, options.toBundle())
+            context.startActivity(launchIntent, bundle)
 
-            val hasFreeformFeature = context.packageManager.hasSystemFeature(
-                PackageManager.FEATURE_FREEFORM_WINDOW_MANAGEMENT
-            )
-            if (hasFreeformFeature || Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-                FloatingLaunchResult.LaunchedFloating("Opened $appLabel in Floating Window")
+            if (isFreeformSupported(context)) {
+                FloatingLaunchResult.LaunchedFloating("Opened $appLabel")
             } else {
                 FloatingLaunchResult.RequiresFreeformHint(
-                    "Sent Floating Window request for $appLabel. If full-screen, enable Freeform/Pop-up view in Developer Options or OEM Multi-window settings."
+                    "Freeform mode disabled"
                 )
             }
         }.getOrElse {

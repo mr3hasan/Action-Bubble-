@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.provider.Settings
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -26,10 +28,16 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.data.local.OfflineMediaHelper
 import com.example.data.local.PatternPresetEntity
 import com.example.data.local.VisualMemoryEntity
+import com.example.overlay.ActionBubbleAccessibilityService
+import com.example.overlay.EdgeOverlayStatus
 import com.example.split.AndroidSplitHelper
 import com.example.split.AndroidSplitHelper.findActivity
 import com.example.split.FloatingAppItem
@@ -40,11 +48,9 @@ import com.example.split.SplitLaunchResult
 import com.example.ui.components.EmptyStudioState
 import com.example.ui.components.PatternCanvasPreview
 import com.example.ui.components.StudioTopBar
-import com.example.ui.theme.CyanTeal
-import com.example.ui.theme.ElectricIndigo
-import com.example.ui.theme.EmeraldMint
-import com.example.ui.theme.WarmAmber
+import com.example.ui.theme.*
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.File
 import java.util.UUID
 
@@ -67,6 +73,8 @@ fun ScreenSplitScreen(
     onSaveFloatingApp: (FloatingAppItem) -> Unit = {},
     onDeleteFloatingApp: (String) -> Unit = {},
     onQuickSaveNote: (String, String) -> Unit,
+    onEnableGlobalOverlay: () -> Unit = {},
+    onOpenEdgeSettings: () -> Unit = {},
     onBack: () -> Unit
 ) {
     var activeTab by remember { mutableIntStateOf(0) }
@@ -108,7 +116,9 @@ fun ScreenSplitScreen(
             1 -> FloatingAppsLauncherTab(
                 savedFloatingApps = savedFloatingApps,
                 onSaveFloatingApp = onSaveFloatingApp,
-                onDeleteFloatingApp = onDeleteFloatingApp
+                onDeleteFloatingApp = onDeleteFloatingApp,
+                onEnableGlobalOverlay = onEnableGlobalOverlay,
+                onOpenEdgeSettings = onOpenEdgeSettings
             )
             else -> InAppDualPaneWorkspace(
                 visualMemories = visualMemories,
@@ -123,18 +133,77 @@ fun ScreenSplitScreen(
 private fun FloatingAppsLauncherTab(
     savedFloatingApps: List<FloatingAppItem>,
     onSaveFloatingApp: (FloatingAppItem) -> Unit,
-    onDeleteFloatingApp: (String) -> Unit
+    onDeleteFloatingApp: (String) -> Unit,
+    onEnableGlobalOverlay: () -> Unit,
+    onOpenEdgeSettings: () -> Unit
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val coroutineScope = rememberCoroutineScope()
+    val isOverlayHostActive by EdgeOverlayStatus.isAnyOverlayActive.collectAsStateWithLifecycle()
+
+    var hasFreeform by remember { mutableStateOf(AndroidSplitHelper.isFreeformSupported(context)) }
     var installedApps by remember { mutableStateOf<List<InstalledAppInfo>>(emptyList()) }
     var loadingApps by remember { mutableStateOf(true) }
     var search by remember { mutableStateOf("") }
     var sizePreset by remember { mutableStateOf("MEDIUM") }
     var statusMsg by remember { mutableStateOf<String?>(null) }
 
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasFreeform = AndroidSplitHelper.isFreeformSupported(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     LaunchedEffect(Unit) {
         installedApps = AndroidSplitHelper.loadLaunchableApps(context)
         loadingApps = false
+    }
+
+    fun launchPopMiniStudioOverlay() {
+        val canOverlayHost = Settings.canDrawOverlays(context) || ActionBubbleAccessibilityService.isEnabled(context)
+        if (isOverlayHostActive) {
+            EdgeOverlayStatus.requestOpenMiniPad()
+            statusMsg = "Floating Mini-Pad active"
+        } else if (canOverlayHost) {
+            onEnableGlobalOverlay()
+            coroutineScope.launch {
+                delay(420L)
+                EdgeOverlayStatus.requestOpenMiniPad()
+                statusMsg = "Floating Mini-Pad active"
+            }
+        } else {
+            Toast.makeText(
+                context,
+                "Overlay permission required",
+                Toast.LENGTH_SHORT
+            ).show()
+            onOpenEdgeSettings()
+        }
+    }
+
+    fun handleFloatApp(packageName: String, label: String, preset: String) {
+        if (packageName == context.packageName) {
+            launchPopMiniStudioOverlay()
+            return
+        }
+        statusMsg = when (val res = AndroidSplitHelper.launchAppFloating(context, packageName, label, preset)) {
+            is FloatingLaunchResult.LaunchedFloating -> res.message
+            is FloatingLaunchResult.RequiresFreeformHint -> res.message
+            is FloatingLaunchResult.Error -> res.message
+        }
+    }
+
+    val pinnedPackages = remember(savedFloatingApps) {
+        savedFloatingApps.map { it.packageName }.toSet()
+    }
+    val filteredFloatingApps = remember(installedApps, search) {
+        val q = search.trim().lowercase()
+        if (q.isBlank()) installedApps else installedApps.filter { it.label.lowercase().contains(q) }
     }
 
     LazyColumn(
@@ -145,21 +214,62 @@ private fun FloatingAppsLauncherTab(
         item {
             Surface(
                 shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surface
+                color = if (hasFreeform) EmeraldMint.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surface
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), RoundedCornerShape(20.dp))
+                        .border(
+                            1.dp,
+                            if (hasFreeform) EmeraldMint else MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+                            RoundedCornerShape(20.dp)
+                        )
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("FLOATING POP-UP WINDOW", style = MaterialTheme.typography.labelSmall, color = ElectricIndigo)
                     Text(
-                        text = "Pick any app to launch in a floating window bounds or pin it to your Global Side Edge Panel for 1-tap floating over other apps.",
+                        text = if (hasFreeform) "FLOATING WINDOW READY" else "FREEFORM WINDOW",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (hasFreeform) EmeraldMint else ElectricIndigo
+                    )
+                    Text(
+                        text = if (hasFreeform) "Freeform mode enabled" else "Freeform mode disabled",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (!hasFreeform) {
+                        OutlinedButton(
+                            onClick = {
+                                val opened = AndroidSplitHelper.openFreeformDeveloperSettings(context)
+                                if (!opened) {
+                                    statusMsg = "Developer Options unavailable"
+                                } else {
+                                    Toast.makeText(
+                                        context,
+                                        "Enable freeform windows",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("open_freeform_dev_settings_btn")
+                        ) {
+                            Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Enable Freeform")
+                        }
+                    }
+                    Button(
+                        onClick = { launchPopMiniStudioOverlay() },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("launch_floating_mini_pad_btn")
+                    ) {
+                        Icon(Icons.Default.PictureInPictureAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Open Mini-Pad")
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("SMALL" to "Compact", "MEDIUM" to "Medium", "TALL" to "Tall").forEach { (key, label) ->
                             FilterChip(
@@ -198,7 +308,7 @@ private fun FloatingAppsLauncherTab(
 
         if (savedFloatingApps.isNotEmpty()) {
             item {
-                Text("Pinned to Global Side Edge Panel (${savedFloatingApps.size})", style = MaterialTheme.typography.titleMedium)
+                Text("Pinned Floating Apps (${savedFloatingApps.size})", style = MaterialTheme.typography.titleMedium)
             }
             items(savedFloatingApps, key = { "pinned_float_${it.packageName}" }) { app ->
                 Surface(
@@ -218,11 +328,7 @@ private fun FloatingAppsLauncherTab(
                             Text("${app.sizePreset} window", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                         }
                         FilledTonalButton(onClick = {
-                            statusMsg = when (val res = AndroidSplitHelper.launchAppFloating(context, app.packageName, app.label, app.sizePreset)) {
-                                is FloatingLaunchResult.LaunchedFloating -> res.message
-                                is FloatingLaunchResult.RequiresFreeformHint -> res.message
-                                is FloatingLaunchResult.Error -> res.message
-                            }
+                            handleFloatApp(app.packageName, app.label, app.sizePreset)
                         }) {
                             Text("Float")
                         }
@@ -238,7 +344,7 @@ private fun FloatingAppsLauncherTab(
             OutlinedTextField(
                 value = search,
                 onValueChange = { search = it },
-                placeholder = { Text("Search apps to float or pin...") },
+                placeholder = { Text("Search apps...") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp),
@@ -253,11 +359,8 @@ private fun FloatingAppsLauncherTab(
                 }
             }
         } else {
-            val filtered = installedApps.filter {
-                search.isBlank() || it.label.lowercase().contains(search.trim().lowercase())
-            }
-            items(filtered, key = { "float_avail_${it.packageName}" }) { app ->
-                val isPinned = savedFloatingApps.any { it.packageName == app.packageName }
+            items(filteredFloatingApps, key = { "float_avail_${it.packageName}" }) { app ->
+                val isPinned = app.packageName in pinnedPackages
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surface
@@ -295,11 +398,7 @@ private fun FloatingAppsLauncherTab(
                             )
                         }
                         FilledTonalButton(onClick = {
-                            statusMsg = when (val res = AndroidSplitHelper.launchAppFloating(context, app.packageName, app.label, sizePreset)) {
-                                is FloatingLaunchResult.LaunchedFloating -> res.message
-                                is FloatingLaunchResult.RequiresFreeformHint -> res.message
-                                is FloatingLaunchResult.Error -> res.message
-                            }
+                            handleFloatApp(app.packageName, app.label, sizePreset)
                         }) {
                             Text("Float")
                         }
@@ -341,6 +440,11 @@ private fun AndroidTwoAppSplitTab(
         }
     }
 
+    val filteredSplitApps = remember(installedApps, searchAppsQuery) {
+        val q = searchAppsQuery.trim().lowercase()
+        if (q.isBlank()) installedApps else installedApps.filter { it.label.lowercase().contains(q) }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 110.dp),
@@ -373,17 +477,13 @@ private fun AndroidTwoAppSplitTab(
                             tint = if (isInMultiWindow) EmeraldMint else CyanTeal
                         )
                         Text(
-                            text = if (isInMultiWindow) "ANDROID SPLIT-SCREEN ACTIVE" else "READY FOR 2-APP SPLIT",
+                            text = if (isInMultiWindow) "SPLIT-SCREEN ACTIVE" else "2-APP SPLIT",
                             style = MaterialTheme.typography.labelSmall,
                             color = if (isInMultiWindow) EmeraldMint else CyanTeal
                         )
                     }
                     Text(
-                        text = if (isInMultiWindow) {
-                            "Action Bubble is running in Split-Screen! Tap any app or Split Pair below to open it directly in the adjacent half."
-                        } else {
-                            "Choose 2 apps below and tap Launch Split. On standard phones, enter Split Screen once from Recents (app icon → Split screen) to pair Action Bubble side-by-side with any app."
-                        },
+                        text = if (isInMultiWindow) "Split-screen active" else "Select two apps to pair",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -430,7 +530,7 @@ private fun AndroidTwoAppSplitTab(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text("Pair Any Two Android Apps", style = MaterialTheme.typography.titleMedium)
+                    Text("Pair Apps", style = MaterialTheme.typography.titleMedium)
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -438,7 +538,7 @@ private fun AndroidTwoAppSplitTab(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         AppSlotCard(
-                            slotLabel = "APP 1 (TOP / LEFT)",
+                            slotLabel = "PRIMARY",
                             app = app1,
                             accent = CyanTeal,
                             modifier = Modifier.weight(1f),
@@ -450,7 +550,7 @@ private fun AndroidTwoAppSplitTab(
                             tint = MaterialTheme.colorScheme.primary
                         )
                         AppSlotCard(
-                            slotLabel = "APP 2 (ADJACENT)",
+                            slotLabel = "ADJACENT",
                             app = app2,
                             accent = ElectricIndigo,
                             modifier = Modifier.weight(1f),
@@ -461,8 +561,7 @@ private fun AndroidTwoAppSplitTab(
                     OutlinedTextField(
                         value = pairName,
                         onValueChange = { pairName = it },
-                        label = { Text("Pair Name (optional)") },
-                        placeholder = { Text("e.g., Study & Notes Split") },
+                        label = { Text("Pair Name") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -530,7 +629,7 @@ private fun AndroidTwoAppSplitTab(
         // Saved Split Pairs
         if (savedSplitPairs.isNotEmpty()) {
             item {
-                Text("Saved App Split Pairs", style = MaterialTheme.typography.titleMedium)
+                Text("Saved Pairs", style = MaterialTheme.typography.titleMedium)
             }
             items(savedSplitPairs, key = { it.id }) { pair ->
                 Surface(
@@ -587,12 +686,12 @@ private fun AndroidTwoAppSplitTab(
 
         // Quick Launch Any Installed App Adjacent
         item {
-            Text("Installed Apps (Tap to Open Adjacent)", style = MaterialTheme.typography.titleMedium)
+            Text("Installed Apps", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
                 value = searchAppsQuery,
                 onValueChange = { searchAppsQuery = it },
-                placeholder = { Text("Filter installed Android apps...") },
+                placeholder = { Text("Search apps...") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp),
@@ -607,19 +706,16 @@ private fun AndroidTwoAppSplitTab(
                 }
             }
         } else {
-            val filtered = installedApps.filter {
-                searchAppsQuery.isBlank() || it.label.lowercase().contains(searchAppsQuery.trim().lowercase())
-            }
-            if (filtered.isEmpty()) {
+            if (filteredSplitApps.isEmpty()) {
                 item {
                     EmptyStudioState(
                         icon = Icons.Default.Apps,
-                        title = "No matching apps found",
-                        tip = "Try clearing the search query to see all launchable apps on your device."
+                        title = "No matching apps",
+                        tip = ""
                     )
                 }
             } else {
-                items(filtered, key = { it.packageName }) { app ->
+                items(filteredSplitApps, key = { it.packageName }) { app ->
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surface,
@@ -897,7 +993,7 @@ private fun SplitPaneContainer(
                     "VISUAL" -> {
                         if (visualMemories.isEmpty()) {
                             Text(
-                                "No screenshots saved yet. Import one in Visual Memory.",
+                                "No visuals saved",
                                 style = MaterialTheme.typography.bodyMedium,
                                 modifier = Modifier.align(Alignment.Center)
                             )
@@ -949,7 +1045,7 @@ private fun SplitPaneContainer(
                                 OutlinedTextField(
                                     value = title,
                                     onValueChange = { title = it },
-                                    placeholder = { Text("Note title...") },
+                                    placeholder = { Text("Title") },
                                     singleLine = true,
                                     modifier = Modifier.weight(1f)
                                 )
@@ -964,7 +1060,7 @@ private fun SplitPaneContainer(
                             OutlinedTextField(
                                 value = body,
                                 onValueChange = { body = it },
-                                placeholder = { Text("Type notes while viewing top pane...") },
+                                placeholder = { Text("Write a note...") },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .weight(1f)

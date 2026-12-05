@@ -34,9 +34,7 @@ import com.example.data.local.OfflineMediaHelper
 import com.example.data.local.ReminderCapsuleEntity
 import com.example.ui.components.EmptyStudioState
 import com.example.ui.components.StudioTopBar
-import com.example.ui.theme.CyanTeal
-import com.example.ui.theme.PlayfairDisplayFontFamily
-import com.example.ui.theme.WarmAmber
+import com.example.ui.theme.*
 import kotlinx.coroutines.delay
 
 @Composable
@@ -83,7 +81,7 @@ fun TimeCapsuleScreen(
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopBar(
             title = "Reminder & Time Capsule",
-            subtitle = "Offline alerts & locked future messages",
+            subtitle = "Reminders & capsules",
             onBack = onBack,
             actions = {
                 IconButton(
@@ -118,8 +116,8 @@ fun TimeCapsuleScreen(
                     item {
                         EmptyStudioState(
                             icon = Icons.Default.NotificationsActive,
-                            title = "No offline reminders",
-                            tip = "Schedule local reminders for routines, breaks, or project deadlines without internet.",
+                            title = "No reminders",
+                            tip = "",
                             actionLabel = "New Reminder",
                             onAction = { requestNotificationThenCreate() }
                         )
@@ -197,7 +195,7 @@ fun TimeCapsuleScreen(
                                 color = Color.White
                             )
                             Text(
-                                text = "Write a letter to your future self — sealed offline until unlock date.",
+                                text = "Sealed until unlock date",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = WarmAmber
                             )
@@ -209,9 +207,9 @@ fun TimeCapsuleScreen(
                     item {
                         EmptyStudioState(
                             icon = Icons.Default.LockClock,
-                            title = "No sealed capsules yet",
-                            tip = "Seal a reflection, goal, or secret note for 1 minute, 1 week, or 1 year from now.",
-                            actionLabel = "Seal Time Capsule",
+                            title = "No capsules",
+                            tip = "",
+                            actionLabel = "Seal Capsule",
                             onAction = { requestNotificationThenCreate() }
                         )
                     }
@@ -271,7 +269,7 @@ fun TimeCapsuleScreen(
                                 } else {
                                     Text(
                                         text = if (readyToUnlock) {
-                                            "Capsule timer complete! Tap below to break the seal."
+                                            "Ready to unlock"
                                         } else {
                                             "Sealed • Unlocks at ${OfflineMediaHelper.formatDateTime(cap.triggerAtMillis)} (${formatCountdown(remainingMs)} left)"
                                         },
@@ -313,7 +311,7 @@ fun TimeCapsuleScreen(
 
         AlertDialog(
             onDismissRequest = { showCreateDialog = false },
-            title = { Text(if (type == "CAPSULE") "Seal Time Capsule" else "Schedule Offline Reminder") },
+            title = { Text(if (type == "CAPSULE") "Seal Time Capsule" else "Schedule Reminder") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -330,7 +328,7 @@ fun TimeCapsuleScreen(
                     OutlinedTextField(
                         value = body,
                         onValueChange = { body = it },
-                        label = { Text(if (type == "CAPSULE") "Message to your future self..." else "Reminder details") },
+                        label = { Text(if (type == "CAPSULE") "Message" else "Details") },
                         minLines = 3,
                         modifier = Modifier.fillMaxWidth()
                     )

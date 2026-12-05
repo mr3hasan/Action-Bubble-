@@ -136,6 +136,12 @@ interface ClipboardPinDao {
     @Query("SELECT * FROM clipboard_pins ORDER BY isPinned DESC, createdAt DESC")
     fun observeAll(): Flow<List<ClipboardPinEntity>>
 
+    @Query("SELECT * FROM clipboard_pins WHERE content = :content LIMIT 1")
+    suspend fun findByContent(content: String): ClipboardPinEntity?
+
+    @Query("SELECT * FROM clipboard_pins ORDER BY isPinned DESC, createdAt DESC LIMIT 1")
+    suspend fun getLatest(): ClipboardPinEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(item: ClipboardPinEntity): Long
 

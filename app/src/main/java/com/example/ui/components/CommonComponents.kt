@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -9,22 +11,29 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -33,10 +42,17 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.example.data.local.PatternPresetEntity
 import com.example.ui.theme.glass
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
 import kotlin.math.cos
+import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 fun hexToColor(hex: String, fallback: Color = Color(0xFF00E5C3)): Color {
@@ -260,8 +276,6 @@ fun StudioTopBar(
             }
         },
         actions = {
-            OfflineBadgeChip()
-            Spacer(modifier = Modifier.width(6.dp))
             actions()
         },
         colors = TopAppBarDefaults.topAppBarColors(
@@ -269,40 +283,6 @@ fun StudioTopBar(
             titleContentColor = MaterialTheme.colorScheme.onBackground
         )
     )
-}
-
-@Composable
-fun OfflineBadgeChip(modifier: Modifier = Modifier) {
-    val g = MaterialTheme.glass
-    Row(
-        modifier = modifier
-            .clip(CircleShape)
-            .background(
-                if (g.isDark) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                else Color.White.copy(alpha = 0.82f)
-            )
-            .border(
-                width = 1.dp,
-                brush = Brush.linearGradient(listOf(g.cardBorderTop, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))),
-                shape = CircleShape
-            )
-            .padding(horizontal = 10.dp, vertical = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        Icon(
-            imageVector = Icons.Default.CloudOff,
-            contentDescription = "Offline mode",
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(13.dp)
-        )
-        Text(
-            text = "OFFLINE",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.primary,
-            fontWeight = FontWeight.Bold
-        )
-    }
 }
 
 @Composable
@@ -391,13 +371,15 @@ fun StudioModuleCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+                if (subtitle.isNotBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }
@@ -408,22 +390,160 @@ fun PatternCanvasPreview(
     preset: PatternPresetEntity,
     modifier: Modifier = Modifier
 ) {
-    val bgColor = hexToColor(preset.backgroundHex, Color(0xFF0D1017))
-    val primaryColor = hexToColor(preset.primaryHex, Color(0xFF00E5C3))
-    val secondaryColor = hexToColor(preset.secondaryHex, Color(0xFF7C6BFF))
+    val bgColor = androidx.compose.runtime.remember(preset.backgroundHex) {
+        hexToColor(preset.backgroundHex, Color(0xFF0D1017))
+    }
+    val primaryColor = androidx.compose.runtime.remember(preset.primaryHex) {
+        hexToColor(preset.primaryHex, Color(0xFF00E5C3))
+    }
+    val secondaryColor = androidx.compose.runtime.remember(preset.secondaryHex) {
+        hexToColor(preset.secondaryHex, Color(0xFF7C6BFF))
+    }
+    val sourceImage by produceState<ImageBitmap?>(initialValue = null, key1 = preset.sourceImagePath, key2 = preset.patternType) {
+        value = if (preset.patternType == "PHOTO" && !preset.sourceImagePath.isNullOrBlank()) {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val f = File(preset.sourceImagePath)
+                    if (!f.exists()) return@runCatching null
+                    val decoded = BitmapFactory.decodeFile(f.absolutePath) ?: return@runCatching null
+                    val maxDim = 512
+                    val scaleDown = min(1f, maxDim.toFloat() / maxOf(decoded.width, decoded.height).coerceAtLeast(1))
+                    val previewBmp = if (scaleDown < 1f) {
+                        Bitmap.createScaledBitmap(
+                            decoded,
+                            (decoded.width * scaleDown).roundToInt().coerceAtLeast(1),
+                            (decoded.height * scaleDown).roundToInt().coerceAtLeast(1),
+                            true
+                        ).also { decoded.recycle() }
+                    } else {
+                        decoded
+                    }
+                    previewBmp.asImageBitmap()
+                }.getOrNull()
+            }
+        } else null
+    }
 
     Canvas(
         modifier = modifier
             .clip(RoundedCornerShape(18.dp))
             .background(bgColor)
     ) {
-        val count = preset.density.toInt().coerceIn(3, 18)
+        val count = if (preset.patternType == "PHOTO") {
+            preset.density.toInt().coerceIn(1, 16)
+        } else {
+            preset.density.toInt().coerceIn(3, 18)
+        }
         val cell = minOf(size.width, size.height) / count
         val strokePx = preset.strokeWidthDp.dp.toPx()
         val cornerPx = preset.cornerRadiusDp.dp.toPx()
 
         rotate(degrees = preset.rotationDeg, pivot = Offset(size.width / 2f, size.height / 2f)) {
             when (preset.patternType) {
+                "PHOTO" -> {
+                    val img = sourceImage
+                    if (img != null) {
+                        val imgSide = min(img.width, img.height)
+                        val srcLeft = (img.width - imgSide) / 2
+                        val srcTop = (img.height - imgSide) / 2
+                        val srcOffset = IntOffset(srcLeft, srcTop)
+                        val srcSize = IntSize(imgSide, imgSide)
+                        val pad = if (count == 1) cell * 0.04f else cell * 0.06f
+
+                        if (count == 1) {
+                            val boxSize = cell - pad * 2f
+                            val left = (size.width - boxSize) / 2f
+                            val top = (size.height - boxSize) / 2f
+                            val rect = Rect(left, top, left + boxSize, top + boxSize)
+                            val tilePath = Path().apply {
+                                addRoundRect(RoundRect(rect, CornerRadius(cornerPx, cornerPx)))
+                            }
+                            clipPath(tilePath) {
+                                drawImage(
+                                    image = img,
+                                    srcOffset = srcOffset,
+                                    srcSize = srcSize,
+                                    dstOffset = IntOffset(left.roundToInt(), top.roundToInt()),
+                                    dstSize = IntSize(boxSize.roundToInt().coerceAtLeast(1), boxSize.roundToInt().coerceAtLeast(1))
+                                )
+                            }
+                            if (strokePx > 0.5f) {
+                                drawRoundRect(
+                                    color = primaryColor,
+                                    topLeft = Offset(left, top),
+                                    size = Size(boxSize, boxSize),
+                                    cornerRadius = CornerRadius(cornerPx, cornerPx),
+                                    style = Stroke(width = strokePx)
+                                )
+                            }
+                        } else {
+                            val cols = (size.width / cell).toInt() + 2
+                            val rows = (size.height / cell).toInt() + 2
+                            for (r in -1..rows) {
+                                for (c in -1..cols) {
+                                    val left = c * cell + pad
+                                    val top = r * cell + pad
+                                    val side = (cell - pad * 2f).coerceAtLeast(1f)
+                                    val rect = Rect(left, top, left + side, top + side)
+                                    val tilePath = Path().apply {
+                                        addRoundRect(RoundRect(rect, CornerRadius(cornerPx, cornerPx)))
+                                    }
+                                    clipPath(tilePath) {
+                                        val flipX = if (c % 2 != 0) -1f else 1f
+                                        val flipY = if (r % 2 != 0) -1f else 1f
+                                        if (flipX < 0f || flipY < 0f) {
+                                            scale(
+                                                scaleX = flipX,
+                                                scaleY = flipY,
+                                                pivot = Offset(left + side / 2f, top + side / 2f)
+                                            ) {
+                                                drawImage(
+                                                    image = img,
+                                                    srcOffset = srcOffset,
+                                                    srcSize = srcSize,
+                                                    dstOffset = IntOffset(left.roundToInt(), top.roundToInt()),
+                                                    dstSize = IntSize(side.roundToInt().coerceAtLeast(1), side.roundToInt().coerceAtLeast(1))
+                                                )
+                                            }
+                                        } else {
+                                            drawImage(
+                                                image = img,
+                                                srcOffset = srcOffset,
+                                                srcSize = srcSize,
+                                                dstOffset = IntOffset(left.roundToInt(), top.roundToInt()),
+                                                dstSize = IntSize(side.roundToInt().coerceAtLeast(1), side.roundToInt().coerceAtLeast(1))
+                                            )
+                                        }
+                                    }
+                                    if (strokePx > 0.5f) {
+                                        drawRoundRect(
+                                            color = if ((r + c) % 2 == 0) primaryColor else secondaryColor,
+                                            topLeft = Offset(left, top),
+                                            size = Size(side, side),
+                                            cornerRadius = CornerRadius(cornerPx, cornerPx),
+                                            style = Stroke(width = strokePx)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        val cols = (size.width / cell).toInt() + 2
+                        val rows = (size.height / cell).toInt() + 2
+                        for (r in -1..rows) {
+                            for (c in -1..cols) {
+                                val pad = cell * 0.12f
+                                drawRoundRect(
+                                    color = if ((r + c) % 2 == 0) primaryColor.copy(alpha = 0.25f) else secondaryColor.copy(alpha = 0.25f),
+                                    topLeft = Offset(c * cell + pad, r * cell + pad),
+                                    size = Size(cell - pad * 2f, cell - pad * 2f),
+                                    cornerRadius = CornerRadius(cornerPx, cornerPx),
+                                    style = Stroke(width = strokePx.coerceAtLeast(2f))
+                                )
+                            }
+                        }
+                    }
+                }
                 "GRID" -> {
                     val cols = (size.width / cell).toInt() + 2
                     val rows = (size.height / cell).toInt() + 2
@@ -536,6 +656,96 @@ fun PatternCanvasPreview(
                         }
                     }
                 }
+                "KALEIDOSCOPE" -> {
+                    val center = Offset(size.width / 2f, size.height / 2f)
+                    val maxR = minOf(size.width, size.height) * 0.62f
+                    val slices = (count * 2).coerceIn(6, 24)
+                    val layers = (count / 2).coerceIn(3, 8)
+                    for (s in 0 until slices) {
+                        val a1 = (2.0 * Math.PI * s) / slices
+                        val a2 = (2.0 * Math.PI * (s + 1)) / slices
+                        val aMid = (a1 + a2) / 2.0
+                        for (l in 1..layers) {
+                            val rOuter = (l.toFloat() / layers) * maxR
+                            val rInner = ((l - 0.85f) / layers) * maxR
+                            val p = Path().apply {
+                                moveTo(center.x + cos(aMid).toFloat() * rInner, center.y + sin(aMid).toFloat() * rInner)
+                                lineTo(center.x + cos(a1).toFloat() * rOuter, center.y + sin(a1).toFloat() * rOuter)
+                                lineTo(center.x + cos(aMid).toFloat() * (rOuter * 1.08f), center.y + sin(aMid).toFloat() * (rOuter * 1.08f))
+                                lineTo(center.x + cos(a2).toFloat() * rOuter, center.y + sin(a2).toFloat() * rOuter)
+                                close()
+                            }
+                            val fillCol = if ((s + l) % 2 == 0) primaryColor else secondaryColor
+                            drawPath(p, color = fillCol.copy(alpha = 0.22f))
+                            drawPath(p, color = fillCol, style = Stroke(width = strokePx.coerceAtLeast(1f)))
+                        }
+                    }
+                }
+                "CHEVRON" -> {
+                    val cols = (size.width / cell).toInt() + 2
+                    val rows = (size.height / cell).toInt() + 2
+                    for (r in -1..rows) {
+                        val baseY = r * cell
+                        val path = Path()
+                        for (c in -1..cols + 1) {
+                            val x = c * cell
+                            val y = if (c % 2 == 0) baseY else baseY + cell * 0.55f
+                            if (c == -1) path.moveTo(x, y) else path.lineTo(x, y)
+                        }
+                        drawPath(
+                            path = path,
+                            color = if (r % 2 == 0) primaryColor else secondaryColor,
+                            style = Stroke(width = strokePx.coerceAtLeast(1.5f))
+                        )
+                    }
+                }
+                "CIRCLES" -> {
+                    val cols = (size.width / cell).toInt() + 2
+                    val rows = (size.height / cell).toInt() + 2
+                    for (r in -1..rows) {
+                        for (c in -1..cols) {
+                            val center = Offset((c + 0.5f) * cell, (r + 0.5f) * cell)
+                            val col = if ((r + c) % 2 == 0) primaryColor else secondaryColor
+                            drawCircle(
+                                color = col.copy(alpha = 0.18f),
+                                radius = cell * 0.56f,
+                                center = center
+                            )
+                            drawCircle(
+                                color = col,
+                                radius = cell * 0.56f,
+                                center = center,
+                                style = Stroke(width = strokePx.coerceAtLeast(1f))
+                            )
+                        }
+                    }
+                }
+                "TRIANGLES" -> {
+                    val cols = (size.width / cell).toInt() + 2
+                    val rows = (size.height / cell).toInt() + 2
+                    for (r in -1..rows) {
+                        for (c in -1..cols) {
+                            val x0 = c * cell
+                            val y0 = r * cell
+                            val up = (r + c) % 2 == 0
+                            val p = Path().apply {
+                                if (up) {
+                                    moveTo(x0 + cell * 0.5f, y0 + cell * 0.1f)
+                                    lineTo(x0 + cell * 0.92f, y0 + cell * 0.9f)
+                                    lineTo(x0 + cell * 0.08f, y0 + cell * 0.9f)
+                                } else {
+                                    moveTo(x0 + cell * 0.08f, y0 + cell * 0.1f)
+                                    lineTo(x0 + cell * 0.92f, y0 + cell * 0.1f)
+                                    lineTo(x0 + cell * 0.5f, y0 + cell * 0.9f)
+                                }
+                                close()
+                            }
+                            val col = if (up) primaryColor else secondaryColor
+                            drawPath(p, color = col.copy(alpha = 0.24f))
+                            drawPath(p, color = col, style = Stroke(width = strokePx.coerceAtLeast(1f)))
+                        }
+                    }
+                }
                 else -> {
                     val cols = (size.width / cell).toInt() + 2
                     for (i in -cols..cols * 2) {
@@ -587,11 +797,13 @@ fun EmptyStudioState(
             style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.onBackground
         )
-        Text(
-            text = tip,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        if (tip.isNotBlank()) {
+            Text(
+                text = tip,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
         if (actionLabel != null && onAction != null) {
             Spacer(modifier = Modifier.height(4.dp))
             Button(onClick = onAction) {

@@ -35,8 +35,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.local.ColorFontPresetEntity
 import com.example.ui.components.StudioTopBar
 import com.example.ui.components.hexToColor
-import com.example.ui.theme.StudioFontOptions
-import com.example.ui.theme.fontFamilyForKey
+import com.example.ui.theme.*
 import kotlin.math.max
 import kotlin.math.min
 
@@ -105,7 +104,7 @@ fun ColorFontLabScreen(
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopBar(
             title = "Color & Font Lab",
-            subtitle = "Harmonies, WCAG contrast & local typography",
+            subtitle = "Palettes, contrast & fonts",
             onBack = onBack
         )
 
@@ -172,7 +171,7 @@ fun ColorFontLabScreen(
                                 }
                             }
                             Text(
-                                text = "Preview text on $bgHex surface — tap HEX to copy",
+                                text = "Preview on $bgHex",
                                 color = primaryColor.copy(alpha = 0.9f),
                                 style = MaterialTheme.typography.bodyLarge
                             )
@@ -215,7 +214,7 @@ fun ColorFontLabScreen(
 
                 // Harmonies
                 item {
-                    Text("Color Harmonies (tap to copy)", style = MaterialTheme.typography.titleMedium)
+                    Text("Color Harmonies", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(8.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         items(harmonies) { (label, hex) ->

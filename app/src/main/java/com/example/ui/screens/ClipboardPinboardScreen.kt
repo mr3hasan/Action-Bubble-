@@ -1,9 +1,9 @@
 package com.example.ui.screens
 
-import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -23,10 +23,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.clipboard.ClipboardAutoSync
 import com.example.data.local.ClipboardPinEntity
 import com.example.data.local.OfflineMediaHelper
+import com.example.overlay.ActionBubbleAccessibilityService
 import com.example.ui.components.EmptyStudioState
 import com.example.ui.components.StudioTopBar
+import com.example.ui.theme.*
 
 private val ClipCategories = listOf("All", "Pinned", "Text", "Link", "Snippet", "Contact")
 
@@ -40,9 +47,36 @@ fun ClipboardPinboardScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val serviceConnected by ActionBubbleAccessibilityService.isConnected.collectAsStateWithLifecycle()
+    var autoPasteEnabled by remember { mutableStateOf(ActionBubbleAccessibilityService.isEnabled(context)) }
     var search by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf("All") }
     var showAddDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(serviceConnected) {
+        autoPasteEnabled = serviceConnected || ActionBubbleAccessibilityService.isEnabled(context)
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
+            ClipboardAutoSync.syncAsync(context)
+        }
+        val lifecycleObserver = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                ClipboardAutoSync.syncAsync(context)
+                autoPasteEnabled = ActionBubbleAccessibilityService.isEnabled(context)
+            }
+        }
+        runCatching { cm?.addPrimaryClipChangedListener(clipListener) }
+        lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
+        ClipboardAutoSync.syncAsync(context)
+        onDispose {
+            runCatching { cm?.removePrimaryClipChangedListener(clipListener) }
+            lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
+        }
+    }
 
     val filtered = remember(pins, search, selectedFilter) {
         val q = search.trim().lowercase()
@@ -60,26 +94,14 @@ fun ClipboardPinboardScreen(
     }
 
     fun copyToSystemClipboard(text: String, msg: String = "Copied to clipboard") {
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("Action Bubble Clip", text))
+        ClipboardAutoSync.setPrimaryClip(context, text)
         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-    }
-
-    fun captureFromSystemClipboard() {
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val text = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim()
-        if (!text.isNullOrBlank()) {
-            onSavePin("", text, "Auto", true)
-        } else {
-            Toast.makeText(context, "System clipboard is empty", Toast.LENGTH_SHORT).show()
-            showAddDialog = true
-        }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopBar(
             title = "Clipboard Pinboard",
-            subtitle = "${pins.count { it.isPinned }} pinned • ${pins.size} saved clips",
+            subtitle = "${pins.count { it.isPinned }} pinned",
             onBack = onBack,
             actions = {
                 IconButton(
@@ -99,18 +121,39 @@ fun ClipboardPinboardScreen(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Button(
-                    onClick = { captureFromSystemClipboard() },
+                Row(
                     modifier = Modifier
                         .weight(1f)
-                        .testTag("capture_system_clipboard_btn")
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                        .border(
+                            1.dp,
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                            RoundedCornerShape(14.dp)
+                        )
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .testTag("auto_capture_status_badge"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Default.ContentPasteGo, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Capture Clipboard")
+                    Icon(
+                        imageVector = Icons.Default.AutoAwesome,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Auto-Capture On",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
+
                 OutlinedButton(
                     onClick = { showAddDialog = true },
                     modifier = Modifier.weight(1f)
@@ -121,10 +164,60 @@ fun ClipboardPinboardScreen(
                 }
             }
 
+            if (!autoPasteEnabled) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable {
+                            ActionBubbleAccessibilityService.openAccessibilitySettings(context)
+                        }
+                        .testTag("enable_auto_paste_banner")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f),
+                                RoundedCornerShape(14.dp)
+                            )
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ContentPasteGo,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "1-Tap Auto-Paste",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Accessibility required",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Default.ArrowForward,
+                            contentDescription = "Open Accessibility Settings",
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+
             OutlinedTextField(
                 value = search,
                 onValueChange = { search = it },
-                placeholder = { Text("Search pinned clips, URLs, codes...") },
+                placeholder = { Text("Search clips...") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp),
@@ -144,9 +237,9 @@ fun ClipboardPinboardScreen(
             if (filtered.isEmpty()) {
                 EmptyStudioState(
                     icon = Icons.Default.ContentPaste,
-                    title = "Clipboard Pinboard is empty",
-                    tip = "Tap Capture Clipboard to save whatever you copied, or save reusable links, addresses & snippets.",
-                    actionLabel = "Add First Clip",
+                    title = "No saved clips",
+                    tip = "",
+                    actionLabel = "New Clip",
                     onAction = { showAddDialog = true }
                 )
             } else {
@@ -247,7 +340,7 @@ fun ClipboardPinboardScreen(
                     OutlinedTextField(
                         value = content,
                         onValueChange = { content = it },
-                        label = { Text("Clip text, URL, code, or contact...") },
+                        label = { Text("Content") },
                         minLines = 3,
                         maxLines = 6,
                         modifier = Modifier.fillMaxWidth()

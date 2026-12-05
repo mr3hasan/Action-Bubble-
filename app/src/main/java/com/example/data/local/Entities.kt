@@ -70,6 +70,7 @@ data class PatternPresetEntity(
     val rotationDeg: Float = 0f,
     val strokeWidthDp: Float = 2.5f,
     val cornerRadiusDp: Float = 6f,
+    val sourceImagePath: String? = null,
     val exportedFilePath: String? = null,
     val isFavorite: Boolean = false,
     val createdAt: Long = System.currentTimeMillis()

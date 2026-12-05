@@ -18,6 +18,7 @@ import com.example.MainActivity
 import com.example.R
 import com.example.data.local.AppDatabase
 import com.example.data.local.StudioPreferences
+import com.example.overlay.ActionBubbleAccessibilityService
 import com.example.overlay.EdgePanelOverlayService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -109,7 +110,7 @@ class BootCompletedReceiver : BroadcastReceiver() {
                                 context = context,
                                 id = item.id.toInt(),
                                 title = if (item.type == "CAPSULE") "Time Capsule Ready: ${item.title}" else "Reminder: ${item.title}",
-                                body = if (item.type == "CAPSULE") "Your sealed message is ready to unlock!" else item.body.ifBlank { item.title },
+                                body = if (item.type == "CAPSULE") "Sealed capsule ready to unlock" else item.body.ifBlank { item.title },
                                 triggerAtMillis = nextAt,
                                 repeatDaily = item.repeatDaily
                             )
@@ -118,7 +119,8 @@ class BootCompletedReceiver : BroadcastReceiver() {
 
                 val prefs = StudioPreferences(context)
                 val settings = prefs.settingsFlow.first()
-                if (settings.globalOverlayEnabled && Settings.canDrawOverlays(context)) {
+                val useAccessibilityHost = settings.notificationFreeEdgeMode && ActionBubbleAccessibilityService.isEnabled(context)
+                if (settings.globalOverlayEnabled && !useAccessibilityHost && Settings.canDrawOverlays(context)) {
                     EdgePanelOverlayService.startOrSync(context)
                 }
             } finally {
@@ -138,7 +140,7 @@ object ReminderScheduler {
                 "Reminders & Time Capsules",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "Offline alerts for Action Bubble reminders and unlocked Time Capsules"
+                description = "Alerts for Action Bubble reminders and unlocked Time Capsules"
             }
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             manager.createNotificationChannel(channel)

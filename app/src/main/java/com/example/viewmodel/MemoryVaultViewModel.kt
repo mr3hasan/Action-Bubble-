@@ -170,7 +170,7 @@ class MemoryVaultViewModel(application: Application) : AndroidViewModel(applicat
                         extractedText = result.extractedText
                     )
                 )
-                _toastMessage.value = "Annotated shot saved offline"
+                _toastMessage.value = "Annotated shot saved"
             }
         }
     }
@@ -202,7 +202,7 @@ class MemoryVaultViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch {
             val count = OfflineBackupHelper.restoreFromZipUri(getApplication(), sourceUri, db)
             _toastMessage.value = if (count > 0) {
-                "Restored $count items offline"
+                "Restored $count items"
             } else {
                 "No new items found in backup"
             }
@@ -254,7 +254,7 @@ class MemoryVaultViewModel(application: Application) : AndroidViewModel(applicat
                     transcriptNote = note.trim()
                 )
             )
-            _toastMessage.value = "Voice memo saved offline"
+            _toastMessage.value = "Voice memo saved"
         }
     }
 

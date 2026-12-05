@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import com.example.ui.theme.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -102,7 +103,7 @@ fun VisualMemoryScreen(
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopBar(
             title = "Visual Memory",
-            subtitle = "Smart Screenshot Search • ${memories.size} indexed",
+            subtitle = "${memories.size} visuals",
             onBack = onBack,
             actions = {
                 IconButton(
@@ -134,7 +135,7 @@ fun VisualMemoryScreen(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = onSearchChange,
-                placeholder = { Text("Search OCR text, tags, keywords, hex (#00E5C3)...") },
+                placeholder = { Text("Search OCR, tags or #hex...") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = "Search") },
                 trailingIcon = {
                     if (searchQuery.isNotEmpty()) {
@@ -218,9 +219,9 @@ fun VisualMemoryScreen(
             if (memories.isEmpty()) {
                 EmptyStudioState(
                     icon = Icons.Default.ImageSearch,
-                    title = "No matching visual memories",
-                    tip = "Import screenshots from your gallery via Photo Picker or draw a quick annotated sketch offline.",
-                    actionLabel = "Import Screenshot",
+                    title = "No visuals yet",
+                    tip = "",
+                    actionLabel = "Import",
                     onAction = {
                         photoPicker.launch(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -422,15 +423,13 @@ private fun ImportScreenshotMetadataDialog(
                     value = title,
                     onValueChange = { title = it },
                     label = { Text("Title") },
-                    placeholder = { Text("e.g., Dark Dashboard UI") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = tags,
                     onValueChange = { tags = it },
-                    label = { Text("Searchable Tags (comma-separated)") },
-                    placeholder = { Text("ui, inspiration, receipt") },
+                    label = { Text("Tags") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -446,7 +445,7 @@ private fun ImportScreenshotMetadataDialog(
                 OutlinedTextField(
                     value = notes,
                     onValueChange = { notes = it },
-                    label = { Text("Context / OCR keywords") },
+                    label = { Text("Notes") },
                     minLines = 2,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -454,7 +453,7 @@ private fun ImportScreenshotMetadataDialog(
         },
         confirmButton = {
             Button(onClick = { onConfirm(title, tags, category, notes) }) {
-                Text("Save Offline")
+                Text("Save Visual")
             }
         },
         dismissButton = {
@@ -671,7 +670,7 @@ private fun VisualMemoryDetailDialog(
                                 }
                             }
                             Text(
-                                text = item.extractedText.ifBlank { "No text indexed yet — tap Scan OCR to detect text inside this screenshot." },
+                                text = item.extractedText.ifBlank { "No OCR text" },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 5,
@@ -681,7 +680,7 @@ private fun VisualMemoryDetailDialog(
                     }
                 }
                 item {
-                    Text("Extracted Colors (tap to copy)", style = MaterialTheme.typography.labelLarge)
+                    Text("Palette", style = MaterialTheme.typography.labelLarge)
                     Spacer(Modifier.height(6.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(swatches) { hex ->

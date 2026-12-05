@@ -35,12 +35,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.clipboard.ClipboardAutoSync
 import com.example.data.local.ClipboardPinEntity
 import com.example.data.local.MiniWorkflowEntity
 import com.example.split.AndroidSplitHelper
@@ -50,7 +48,7 @@ import com.example.split.SplitAppPair
 import com.example.overlay.EdgeGlyphHelper
 import com.example.split.SplitLaunchResult
 import com.example.ui.navigation.Routes
-import com.example.ui.theme.glass
+import com.example.ui.theme.*
 import com.example.viewmodel.AllBubbleActions
 import com.example.viewmodel.BubbleActionDefinition
 import kotlin.math.roundToInt
@@ -129,11 +127,17 @@ fun FloatingActionBubbleOverlay(
             label = "edge_handle_y"
         )
 
+        LaunchedEffect(expanded) {
+            if (expanded) {
+                ClipboardAutoSync.syncAsync(context)
+            }
+        }
+
         val actions = remember(activeActionKeys) {
             activeActionKeys.mapNotNull { key -> AllBubbleActions.firstOrNull { it.key == key } }
         }
         val pinnedClips = remember(clipboardPins) {
-            clipboardPins.filter { it.isPinned }.take(2)
+            clipboardPins.filter { it.isPinned }.take(4)
         }
 
         val g = MaterialTheme.glass
@@ -326,7 +330,7 @@ fun FloatingActionBubbleOverlay(
                                 )
                                 if (!isIconOnly) {
                                     Text(
-                                        text = if (isCompact) "SPLIT" else "2-APP SPLIT PAIRS",
+                                        text = if (isCompact) "SPLIT" else "SPLIT PAIRS",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontSize = if (isCompact) 9.sp else 10.sp,
                                         color = MaterialTheme.colorScheme.secondary,
@@ -509,7 +513,7 @@ fun FloatingActionBubbleOverlay(
                                 )
                                 if (!isIconOnly) {
                                     Text(
-                                        text = if (isCompact) "CLIPS" else "PINNED CLIPS (1-TAP COPY)",
+                                        text = if (isCompact) "CLIPS" else "PINNED CLIPS",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontSize = if (isCompact) 9.sp else 10.sp,
                                         color = MaterialTheme.colorScheme.primary,
@@ -519,8 +523,7 @@ fun FloatingActionBubbleOverlay(
                             }
                             items(pinnedClips, key = { "clip_${it.id}" }) { clip ->
                                 val copyClip = {
-                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    cm.setPrimaryClip(ClipData.newPlainText("Action Bubble Clip", clip.content))
+                                    ClipboardAutoSync.setPrimaryClip(context, clip.content)
                                     expanded = false
                                     onStatusMessage("Copied: ${clip.label}")
                                 }
@@ -815,7 +818,7 @@ fun QuickNoteBubbleDialog(
                 OutlinedTextField(
                     value = content,
                     onValueChange = { content = it },
-                    label = { Text("Capture idea, snippet or thought...") },
+                    label = { Text("Write a note...") },
                     minLines = 3,
                     maxLines = 6,
                     modifier = Modifier.fillMaxWidth()
@@ -830,7 +833,7 @@ fun QuickNoteBubbleDialog(
                 },
                 enabled = title.isNotBlank() || content.isNotBlank()
             ) {
-                Text("Save Offline")
+                Text("Save Note")
             }
         },
         dismissButton = {
@@ -924,17 +927,17 @@ fun WorkflowRunnerDialog(
 }
 
 fun stepDisplayName(stepCode: String): String = when (stepCode) {
-    "OPEN_VISUAL_MEMORY" -> "Open Visual Memory & Screenshot"
-    "OPEN_VOICE_RECORDER" -> "Open Offline Voice Recorder"
-    "OPEN_SCREEN_SPLIT" -> "Launch Screen Split Workspace"
-    "OPEN_CLIPBOARD" -> "Open Clipboard Pinboard"
-    "OPEN_IMAGE_PDF" -> "Open Image to PDF"
-    "OPEN_MEASURE_MATE" -> "Open Measure Mate Tools"
-    "OPEN_PATTERN_LAB" -> "Open Pattern Lab Designer"
-    "OPEN_KNOWLEDGE_BASE" -> "Open Personal Knowledge Base"
-    "OPEN_COLOR_FONT_LAB" -> "Open Color & Font Lab"
-    "OPEN_TIME_CAPSULE" -> "Open Reminder & Time Capsule"
-    "LOG_FOCUS_ROUTINE" -> "Log 25m Focus Routine Session"
+    "OPEN_VISUAL_MEMORY" -> "Visual Memory"
+    "OPEN_VOICE_RECORDER" -> "Voice Recorder"
+    "OPEN_SCREEN_SPLIT" -> "Screen Split"
+    "OPEN_CLIPBOARD" -> "Clipboard Pinboard"
+    "OPEN_IMAGE_PDF" -> "Image to PDF"
+    "OPEN_MEASURE_MATE" -> "Measure Mate"
+    "OPEN_PATTERN_LAB" -> "Pattern Lab"
+    "OPEN_KNOWLEDGE_BASE" -> "Knowledge Base"
+    "OPEN_COLOR_FONT_LAB" -> "Color & Font Lab"
+    "OPEN_TIME_CAPSULE" -> "Time Capsule"
+    "LOG_FOCUS_ROUTINE" -> "25m Focus Session"
     else -> stepCode.replace("_", " ")
 }
 
