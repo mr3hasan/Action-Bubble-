@@ -1,18 +1,23 @@
 package com.example.overlay
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
 import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Path
+import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import android.text.TextUtils
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import com.example.clipboard.ClipboardAutoSync
 import com.example.data.local.AppDatabase
 import com.example.data.local.StudioPreferences
@@ -27,6 +32,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 
 class ActionBubbleAccessibilityService : AccessibilityService() {
 
@@ -36,6 +46,24 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
     private var overlaySyncJob: Job? = null
     private var overlayController: EdgeOverlayWindowController? = null
     private var lastSettings = StudioSettings()
+    private var lastFloatingPkg: String? = null
+    private var lastFloatingBounds: Rect? = null
+    private var lastSplitActive: Boolean = false
+    private var lastSplitDividerBounds: Rect? = null
+    private var lastFloatingScanMs: Long = 0L
+
+    private data class DetectedFloatingWindow(
+        val packageName: String,
+        val bounds: Rect,
+        val isFocusedOrActive: Boolean
+    )
+
+    private data class DetectedSplitState(
+        val topOrLeftPkg: String,
+        val bottomOrRightPkg: String,
+        val dividerBounds: Rect,
+        val isHorizontalSplit: Boolean
+    )
 
     private val clipChangedListener = ClipboardManager.OnPrimaryClipChangedListener {
         ClipboardAutoSync.syncAsync(this)
@@ -63,7 +91,14 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
             scope = scope,
             overlayWindowType = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             prefs = prefs,
-            db = db
+            db = db,
+            onAttachedStateChanged = { attached ->
+                val activeSilent = attached && lastSettings.globalOverlayEnabled && lastSettings.notificationFreeEdgeMode
+                EdgeOverlayStatus.setAccessibilityActive(activeSilent)
+                if (activeSilent) {
+                    EdgePanelOverlayService.stop(this@ActionBubbleAccessibilityService)
+                }
+            }
         )
         overlayController = controller
 
@@ -79,7 +114,10 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
                     } else {
                         EdgeOverlayStatus.setAccessibilityActive(false)
                         if (Settings.canDrawOverlays(this@ActionBubbleAccessibilityService)) {
+                            controller.detachFloatingCloseOnly()
                             EdgePanelOverlayService.startOrSync(this@ActionBubbleAccessibilityService)
+                        } else {
+                            controller.attachFloatingCloseObserverOnly(settings)
                         }
                     }
                 } else {
@@ -88,7 +126,12 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
                     }
                     EdgeOverlayStatus.setAccessibilityActive(false)
                     if (settings.globalOverlayEnabled && !settings.notificationFreeEdgeMode && Settings.canDrawOverlays(this@ActionBubbleAccessibilityService)) {
+                        controller.detachFloatingCloseOnly()
                         EdgePanelOverlayService.startOrSync(this@ActionBubbleAccessibilityService)
+                    } else if (!settings.globalOverlayEnabled) {
+                        controller.attachFloatingCloseObserverOnly(settings)
+                    } else {
+                        controller.detachFloatingCloseOnly()
                     }
                 }
             }
@@ -111,10 +154,14 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
             if (ctrl != null && !ctrl.isAttached) {
                 val attached = ctrl.attach(lastSettings)
                 EdgeOverlayStatus.setAccessibilityActive(attached)
+                if (attached) {
+                    EdgePanelOverlayService.stop(this@ActionBubbleAccessibilityService)
+                }
             }
         }
 
         val pkg = event.packageName?.toString()
+        inspectFloatingWindowState(event)
         if (pkg == packageName) return
 
         when (event.eventType) {
@@ -123,15 +170,23 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
             AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED,
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
                 val src = event.source
-                if (src != null && src.isEditable && src.isVisibleToUser) {
+                if (src != null && isPasteable(src)) {
                     lastEditableNode = src
                 } else {
                     val activeFocus = runCatching {
                         rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
                     }.getOrNull()
-                    if (activeFocus != null && activeFocus.packageName?.toString() != packageName && activeFocus.isEditable) {
+                    if (activeFocus != null && activeFocus.packageName?.toString() != packageName && isPasteable(activeFocus)) {
                         lastEditableNode = activeFocus
                     }
+                }
+            }
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
+                val activeFocus = runCatching {
+                    rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                }.getOrNull()
+                if (activeFocus != null && activeFocus.packageName?.toString() != packageName && isPasteable(activeFocus)) {
+                    lastEditableNode = activeFocus
                 }
             }
         }
@@ -165,6 +220,8 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
         overlaySyncJob = null
         overlayController?.detach()
         overlayController = null
+        clearFloatingTracking()
+        clearSplitTracking()
         EdgeOverlayStatus.setAccessibilityActive(false)
         runCatching {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -180,13 +237,522 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
         }
     }
 
+    fun closeFloatingWindow(
+        targetPackage: String?,
+        targetBounds: Rect?,
+        onResult: (Boolean) -> Unit
+    ) {
+        scope.launch {
+            val initialWin = findRawFreeformWindow(targetPackage, targetBounds)
+            if (initialWin == null) {
+                clearFloatingTracking()
+                onResult(true)
+                return@launch
+            }
+            val resolvedPkg = runCatching { initialWin.root?.packageName?.toString() }.getOrNull() ?: targetPackage
+            val winBounds = Rect().also { initialWin.getBoundsInScreen(it) }
+
+            val closeNode = findWindowCloseNode(initialWin, winBounds)
+            if (closeNode != null) {
+                val clicked = runCatching {
+                    closeNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                }.getOrDefault(false)
+                if (clicked) {
+                    delay(220L)
+                    if (findRawFreeformWindow(resolvedPkg, winBounds) == null) {
+                        clearFloatingTracking()
+                        onResult(true)
+                        return@launch
+                    }
+                }
+            }
+
+            repeat(3) {
+                val currentWin = findRawFreeformWindow(resolvedPkg, targetBounds)
+                if (currentWin == null) {
+                    clearFloatingTracking()
+                    onResult(true)
+                    return@launch
+                }
+                val isTargetFocused = currentWin.isFocused || currentWin.isActive ||
+                    (!resolvedPkg.isNullOrBlank() && anyFocusedWindowMatchesPackage(resolvedPkg))
+                if (!isTargetFocused) {
+                    return@repeat
+                }
+                val backSent = performGlobalAction(GLOBAL_ACTION_BACK)
+                if (!backSent) return@repeat
+                delay(210L)
+            }
+
+            val closed = findRawFreeformWindow(resolvedPkg, targetBounds) == null
+            if (closed) {
+                clearFloatingTracking()
+            }
+            onResult(closed)
+        }
+    }
+
+    fun closeSplitScreen(dividerBoundsHint: Rect?, onResult: (Boolean) -> Unit) {
+        scope.launch {
+            delay(80L)
+            val split = detectSplitScreenState()
+            if (split == null) {
+                clearSplitTracking()
+                onResult(true)
+                return@launch
+            }
+
+            val toggled = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                @Suppress("DEPRECATION")
+                runCatching { performGlobalAction(GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN) }.getOrDefault(false)
+            } else {
+                false
+            }
+            if (toggled) {
+                delay(320L)
+                if (detectSplitScreenState() == null) {
+                    clearSplitTracking()
+                    onResult(true)
+                    return@launch
+                }
+            }
+
+            val screen = currentScreenBounds()
+            val divRect = split.dividerBounds.takeIf { !it.isEmpty } ?: dividerBoundsHint ?: Rect(
+                screen.centerX() - dpPx(24),
+                screen.centerY() - dpPx(12),
+                screen.centerX() + dpPx(24),
+                screen.centerY() + dpPx(12)
+            )
+            val startX = divRect.centerX().toFloat().coerceIn(8f, (screen.right - 8).toFloat().coerceAtLeast(16f))
+            val startY = divRect.centerY().toFloat().coerceIn(8f, (screen.bottom - 8).toFloat().coerceAtLeast(16f))
+
+            val (endX, endY) = if (split.isHorizontalSplit) {
+                if (split.bottomOrRightPkg == packageName && split.topOrLeftPkg != packageName) {
+                    startX to (screen.top + 2).toFloat()
+                } else {
+                    startX to (screen.bottom - 2).toFloat()
+                }
+            } else {
+                if (split.bottomOrRightPkg == packageName && split.topOrLeftPkg != packageName) {
+                    (screen.left + 2).toFloat() to startY
+                } else {
+                    (screen.right - 2).toFloat() to startY
+                }
+            }
+
+            val firstGestureOk = dispatchSwipeGesture(startX, startY, endX, endY, 330L)
+            if (firstGestureOk) {
+                delay(360L)
+                if (detectSplitScreenState() == null) {
+                    clearSplitTracking()
+                    onResult(true)
+                    return@launch
+                }
+                val altEndX = if (split.isHorizontalSplit) startX else (screen.left + 2).toFloat()
+                val altEndY = if (split.isHorizontalSplit) (screen.top + 2).toFloat() else startY
+                if (altEndX != endX || altEndY != endY) {
+                    dispatchSwipeGesture(startX, startY, altEndX, altEndY, 330L)
+                    delay(360L)
+                }
+            }
+
+            val closed = detectSplitScreenState() == null
+            if (closed) {
+                clearSplitTracking()
+            }
+            onResult(closed)
+        }
+    }
+
+    private suspend fun dispatchSwipeGesture(
+        startX: Float,
+        startY: Float,
+        endX: Float,
+        endY: Float,
+        durationMs: Long
+    ): Boolean = suspendCancellableCoroutine { cont ->
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            if (cont.isActive) cont.resume(false)
+            return@suspendCancellableCoroutine
+        }
+        val path = Path().apply {
+            moveTo(startX, startY)
+            lineTo(endX, endY)
+        }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, durationMs))
+            .build()
+        val dispatched = runCatching {
+            dispatchGesture(gesture, object : GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) {
+                    if (cont.isActive) cont.resume(true)
+                }
+
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    if (cont.isActive) cont.resume(false)
+                }
+            }, null)
+        }.getOrDefault(false)
+        if (!dispatched && cont.isActive) {
+            cont.resume(false)
+        }
+    }
+
+    private fun inspectFloatingWindowState(event: AccessibilityEvent) {
+        val eventType = event.eventType
+        val isLongClick = eventType == AccessibilityEvent.TYPE_VIEW_LONG_CLICKED
+        val isViewClick = eventType == AccessibilityEvent.TYPE_VIEW_CLICKED
+        val isWindowTransition = eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
+            eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        val isContentUpdate = eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+
+        if (!isLongClick && !isViewClick && !isWindowTransition && !isContentUpdate) return
+        if ((isLongClick || isViewClick) && event.packageName?.toString() == packageName) return
+
+        val now = SystemClock.elapsedRealtime()
+        if (isContentUpdate && now - lastFloatingScanMs < 160L) return
+        lastFloatingScanMs = now
+
+        val splitState = detectSplitScreenState()
+        if (splitState != null) {
+            clearFloatingTracking()
+            val moveThresh = dpPx(6).coerceAtLeast(6)
+            val prevDiv = lastSplitDividerBounds
+            val isEnteringSplit = !lastSplitActive
+            val dividerMoved = prevDiv == null ||
+                abs(splitState.dividerBounds.centerX() - prevDiv.centerX()) > moveThresh ||
+                abs(splitState.dividerBounds.centerY() - prevDiv.centerY()) > moveThresh
+            val isDividerTap = isViewClick && sourceNearRect(event, splitState.dividerBounds, dpPx(28))
+
+            lastSplitActive = true
+            lastSplitDividerBounds = Rect(splitState.dividerBounds)
+
+            if (isEnteringSplit || dividerMoved || isLongClick || isDividerTap) {
+                EdgeOverlayStatus.notifyFloatingWindowCue(
+                    packageName = "split:${splitState.topOrLeftPkg}+${splitState.bottomOrRightPkg}",
+                    label = "Split Screen",
+                    bounds = splitState.dividerBounds,
+                    isSplitScreen = true
+                )
+            }
+            return
+        }
+
+        if (lastSplitActive) {
+            clearSplitTracking()
+            EdgeOverlayStatus.requestHideFloatingClose()
+        }
+
+        val detected = findActiveFreeformWindow(lastFloatingPkg)
+        if (detected == null) {
+            if (lastFloatingPkg != null) {
+                clearFloatingTracking()
+                EdgeOverlayStatus.requestHideFloatingClose()
+            }
+            return
+        }
+
+        val moveThresh = dpPx(4).coerceAtLeast(4)
+        val prevBounds = lastFloatingBounds
+        val isNewWindow = detected.packageName != lastFloatingPkg
+        val boundsChanged = prevBounds == null ||
+            abs(detected.bounds.left - prevBounds.left) > moveThresh ||
+            abs(detected.bounds.top - prevBounds.top) > moveThresh ||
+            abs(detected.bounds.width() - prevBounds.width()) > moveThresh ||
+            abs(detected.bounds.height() - prevBounds.height()) > moveThresh
+
+        val eventPkg = event.packageName?.toString()
+        val isLongPressOnFloating = isLongClick &&
+            (eventPkg == detected.packageName || sourceIntersectsBounds(event, detected.bounds))
+        val isTopBarTapOnFloating = isViewClick &&
+            sourceInTopStrip(event, detected.bounds, dpPx(44))
+
+        lastFloatingPkg = detected.packageName
+        lastFloatingBounds = Rect(detected.bounds)
+
+        if (isNewWindow || boundsChanged || isLongPressOnFloating || isTopBarTapOnFloating) {
+            val label = resolveAppLabel(detected.packageName)
+            EdgeOverlayStatus.notifyFloatingWindowCue(detected.packageName, label, detected.bounds)
+        }
+    }
+
+    private fun clearFloatingTracking() {
+        lastFloatingPkg = null
+        lastFloatingBounds = null
+    }
+
+    private fun clearSplitTracking() {
+        lastSplitActive = false
+        lastSplitDividerBounds = null
+    }
+
+    private fun detectSplitScreenState(): DetectedSplitState? {
+        val screen = currentScreenBounds()
+        val windowList = runCatching { windows }.getOrNull().orEmpty()
+        if (windowList.isEmpty()) return null
+
+        val minPx = dpPx(110)
+        val appPanes = windowList.mapNotNull { win ->
+            if (win.type != AccessibilityWindowInfo.TYPE_APPLICATION) return@mapNotNull null
+            val pkg = runCatching { win.root?.packageName?.toString() }.getOrNull() ?: return@mapNotNull null
+            if (pkg == "com.android.systemui") return@mapNotNull null
+            val rect = Rect().also { win.getBoundsInScreen(it) }
+            if (rect.width() < minPx || rect.height() < minPx) return@mapNotNull null
+            Triple(win, pkg, rect)
+        }
+
+        val dividerWin = windowList.firstOrNull {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+                it.type == AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER
+        }
+        if (dividerWin != null) {
+            val divRect = Rect().also { dividerWin.getBoundsInScreen(it) }
+            if (!divRect.isEmpty && appPanes.isNotEmpty()) {
+                val isHorizontalSplit = divRect.width() >= divRect.height()
+                val sorted = if (isHorizontalSplit) {
+                    appPanes.sortedBy { it.third.top }
+                } else {
+                    appPanes.sortedBy { it.third.left }
+                }
+                val firstPkg = sorted.first().second
+                val secondPkg = sorted.last().second
+                return DetectedSplitState(
+                    topOrLeftPkg = firstPkg,
+                    bottomOrRightPkg = secondPkg,
+                    dividerBounds = divRect,
+                    isHorizontalSplit = isHorizontalSplit
+                )
+            }
+        }
+
+        if (appPanes.size < 2) return null
+        val disjoinTol = dpPx(12)
+
+        for (i in 0 until appPanes.size) {
+            val (_, pkgA, rectA) = appPanes[i]
+            for (j in i + 1 until appPanes.size) {
+                val (_, pkgB, rectB) = appPanes[j]
+                if (rectA.width() >= screen.width() * 0.85f &&
+                    rectB.width() >= screen.width() * 0.85f &&
+                    rectA.height() <= screen.height() * 0.85f &&
+                    rectB.height() <= screen.height() * 0.85f &&
+                    max(rectA.top, rectB.top) >= min(rectA.bottom, rectB.bottom) - disjoinTol
+                ) {
+                    val topPkg = if (rectA.top <= rectB.top) pkgA else pkgB
+                    val botPkg = if (rectA.top <= rectB.top) pkgB else pkgA
+                    val tRect = if (rectA.top <= rectB.top) rectA else rectB
+                    val bRect = if (rectA.top <= rectB.top) rectB else rectA
+                    val divTop = tRect.bottom.coerceAtMost(bRect.top)
+                    val divBottom = max(tRect.bottom, bRect.top).coerceAtLeast(divTop + dpPx(12))
+                    return DetectedSplitState(
+                        topOrLeftPkg = topPkg,
+                        bottomOrRightPkg = botPkg,
+                        dividerBounds = Rect(screen.left, divTop, screen.right, divBottom),
+                        isHorizontalSplit = true
+                    )
+                }
+
+                if (rectA.height() >= screen.height() * 0.84f &&
+                    rectB.height() >= screen.height() * 0.84f &&
+                    rectA.width() <= screen.width() * 0.85f &&
+                    rectB.width() <= screen.width() * 0.85f &&
+                    max(rectA.left, rectB.left) >= min(rectA.right, rectB.right) - disjoinTol
+                ) {
+                    val leftPkg = if (rectA.left <= rectB.left) pkgA else pkgB
+                    val rightPkg = if (rectA.left <= rectB.left) pkgB else pkgA
+                    val lRect = if (rectA.left <= rectB.left) rectA else rectB
+                    val rRect = if (rectA.left <= rectB.left) rectB else rectA
+                    val divLeft = lRect.right.coerceAtMost(rRect.left)
+                    val divRight = max(lRect.right, rRect.left).coerceAtLeast(divLeft + dpPx(12))
+                    return DetectedSplitState(
+                        topOrLeftPkg = leftPkg,
+                        bottomOrRightPkg = rightPkg,
+                        dividerBounds = Rect(divLeft, screen.top, divRight, screen.bottom),
+                        isHorizontalSplit = false
+                    )
+                }
+            }
+        }
+        return null
+    }
+
+    private fun sourceNearRect(event: AccessibilityEvent, target: Rect, padPx: Int): Boolean {
+        val src = event.source ?: return false
+        val rect = Rect().also { src.getBoundsInScreen(it) }
+        if (rect.isEmpty) return false
+        val expanded = Rect(
+            target.left - padPx,
+            target.top - padPx,
+            target.right + padPx,
+            target.bottom + padPx
+        )
+        return Rect.intersects(rect, expanded)
+    }
+
+    private fun dpPx(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun currentScreenBounds(): Rect {
+        val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && wm != null) {
+            wm.currentWindowMetrics.bounds
+        } else {
+            Rect(0, 0, resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels)
+        }
+    }
+
+    private fun isFreeformCandidate(win: AccessibilityWindowInfo, screen: Rect): Pair<String, Rect>? {
+        if (win.type != AccessibilityWindowInfo.TYPE_APPLICATION) return null
+        val winPkg = runCatching { win.root?.packageName?.toString() }.getOrNull()
+        if (winPkg.isNullOrBlank() || winPkg == packageName) return null
+        val bounds = Rect().also { win.getBoundsInScreen(it) }
+        val minPx = dpPx(110)
+        val maxW = (screen.width() * 0.94f).toInt()
+        val maxH = (screen.height() * 0.91f).toInt()
+        if (bounds.width() !in minPx..maxW || bounds.height() !in minPx..maxH) return null
+        return winPkg to bounds
+    }
+
+    private fun findActiveFreeformWindow(preferredPackage: String? = null): DetectedFloatingWindow? {
+        val screen = currentScreenBounds()
+        val windowList = runCatching { windows }.getOrNull().orEmpty()
+        val candidates = windowList.mapNotNull { win ->
+            val (pkg, bounds) = isFreeformCandidate(win, screen) ?: return@mapNotNull null
+            Triple(win, pkg, bounds)
+        }
+        if (candidates.isEmpty()) return null
+        val chosen = candidates.sortedWith(
+            compareByDescending<Triple<AccessibilityWindowInfo, String, Rect>> { (_, pkg, _) ->
+                preferredPackage != null && pkg == preferredPackage
+            }.thenByDescending { (win, _, _) ->
+                win.isFocused || win.isActive
+            }.thenByDescending { (win, _, _) ->
+                win.layer
+            }
+        ).first()
+        return DetectedFloatingWindow(
+            packageName = chosen.second,
+            bounds = chosen.third,
+            isFocusedOrActive = chosen.first.isFocused || chosen.first.isActive
+        )
+    }
+
+    private fun findRawFreeformWindow(preferredPackage: String?, fallbackBounds: Rect?): AccessibilityWindowInfo? {
+        val screen = currentScreenBounds()
+        val windowList = runCatching { windows }.getOrNull().orEmpty()
+        val candidates = windowList.mapNotNull { win ->
+            val (pkg, bounds) = isFreeformCandidate(win, screen) ?: return@mapNotNull null
+            Triple(win, pkg, bounds)
+        }
+        if (candidates.isEmpty()) return null
+        return candidates.sortedWith(
+            compareByDescending<Triple<AccessibilityWindowInfo, String, Rect>> { (_, pkg, _) ->
+                preferredPackage != null && pkg == preferredPackage
+            }.thenByDescending { (_, _, bounds) ->
+                fallbackBounds != null && Rect.intersects(bounds, fallbackBounds)
+            }.thenByDescending { (win, _, _) ->
+                win.isFocused || win.isActive
+            }.thenByDescending { (win, _, _) ->
+                win.layer
+            }
+        ).first().first
+    }
+
+    private fun anyFocusedWindowMatchesPackage(pkg: String): Boolean {
+        val windowList = runCatching { windows }.getOrNull().orEmpty()
+        return windowList.any { win ->
+            win.isFocused && runCatching { win.root?.packageName?.toString() }.getOrNull() == pkg
+        }
+    }
+
+    private fun findWindowCloseNode(targetWin: AccessibilityWindowInfo, winBounds: Rect): AccessibilityNodeInfo? {
+        val topStrip = Rect(
+            winBounds.left - dpPx(12),
+            winBounds.top - dpPx(28),
+            winBounds.right + dpPx(12),
+            winBounds.top + dpPx(64)
+        )
+        runCatching { targetWin.root }.getOrNull()?.let { root ->
+            searchCloseNode(root, topStrip)?.let { return it }
+        }
+        val windowList = runCatching { windows }.getOrNull().orEmpty()
+        for (win in windowList) {
+            if (win.id == targetWin.id) continue
+            val root = runCatching { win.root }.getOrNull() ?: continue
+            if (root.packageName?.toString() == packageName) continue
+            val wRect = Rect().also { win.getBoundsInScreen(it) }
+            if (Rect.intersects(wRect, topStrip)) {
+                searchCloseNode(root, topStrip)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun searchCloseNode(node: AccessibilityNodeInfo?, topStrip: Rect, depth: Int = 0): AccessibilityNodeInfo? {
+        if (node == null || depth > 8) return null
+        if (node.isVisibleToUser) {
+            val viewId = node.viewIdResourceName?.lowercase().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+            val label = node.text?.toString()?.trim()?.lowercase().orEmpty()
+            val nodeRect = Rect().also { node.getBoundsInScreen(it) }
+            val inTopStrip = Rect.intersects(nodeRect, topStrip)
+            val idMatches = viewId.contains("close_window") ||
+                viewId.contains("freeform_close") ||
+                viewId.contains("caption_close") ||
+                viewId.contains("mw_close") ||
+                viewId.contains("window_close") ||
+                (inTopStrip && (viewId.endsWith(":id/close") || viewId.endsWith("/close_btn") || viewId.contains("btn_close")))
+            val labelMatches = inTopStrip && (
+                desc == "close" || desc == "close window" || desc == "dismiss" || desc == "exit" ||
+                    label == "close" || label == "close window"
+                )
+            if (idMatches || labelMatches) {
+                var clickable: AccessibilityNodeInfo? = node
+                repeat(3) {
+                    if (clickable != null && clickable.isClickable && clickable.isEnabled) {
+                        return clickable
+                    }
+                    clickable = clickable?.parent
+                }
+            }
+        }
+        for (i in 0 until node.childCount) {
+            searchCloseNode(node.getChild(i), topStrip, depth + 1)?.let { return it }
+        }
+        return null
+    }
+
+    private fun sourceIntersectsBounds(event: AccessibilityEvent, bounds: Rect): Boolean {
+        val src = event.source ?: return false
+        val rect = Rect().also { src.getBoundsInScreen(it) }
+        return !rect.isEmpty && Rect.intersects(rect, bounds)
+    }
+
+    private fun sourceInTopStrip(event: AccessibilityEvent, bounds: Rect, stripHeightPx: Int): Boolean {
+        val src = event.source ?: return false
+        val rect = Rect().also { src.getBoundsInScreen(it) }
+        if (rect.isEmpty || !Rect.intersects(rect, bounds)) return false
+        return rect.centerY() in (bounds.top - dpPx(12))..(bounds.top + stripHeightPx)
+    }
+
+    private fun resolveAppLabel(pkg: String): String {
+        return runCatching {
+            val appInfo = packageManager.getApplicationInfo(pkg, 0)
+            packageManager.getApplicationLabel(appInfo).toString().ifBlank { pkg }
+        }.getOrDefault(pkg)
+    }
+
     fun pasteTextIntoActiveApp(text: String, onResult: (Boolean) -> Unit) {
         ClipboardAutoSync.setPrimaryClip(this, text)
         scope.launch {
-            delay(170L)
+            delay(60L)
             var pasted = performPasteOnFocusedNode(text)
             if (!pasted) {
-                delay(120L)
+                delay(140L)
+                pasted = performPasteOnFocusedNode(text)
+            }
+            if (!pasted) {
+                delay(220L)
                 pasted = performPasteOnFocusedNode(text)
             }
             onResult(pasted)
@@ -195,8 +761,12 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
 
     private fun performPasteOnFocusedNode(text: String): Boolean {
         val target = findTargetEditableNode() ?: return false
+        runCatching { target.refresh() }
         ClipboardAutoSync.setPrimaryClip(this, text)
 
+        if (!target.isFocused) {
+            target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        }
         if (target.performAction(AccessibilityNodeInfo.ACTION_PASTE)) {
             return true
         }
@@ -207,7 +777,9 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
         }
 
         val isHintShowing = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && target.isShowingHintText
-        val existing = if (isHintShowing) "" else target.text?.toString().orEmpty()
+        val hintText = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) target.hintText?.toString().orEmpty() else ""
+        val rawText = target.text?.toString().orEmpty()
+        val existing = if (isHintShowing || (hintText.isNotEmpty() && rawText == hintText)) "" else rawText
         val selStart = target.textSelectionStart
         val selEnd = target.textSelectionEnd
 
@@ -242,17 +814,23 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
             if (focused != null && isPasteable(focused)) {
                 return focused
             }
-            findEditableInTree(activeRoot)?.let { return it }
+            findEditableInTree(activeRoot, requireFocused = true)?.let { return it }
         }
 
         val windowList = runCatching { windows }.getOrNull().orEmpty()
-        for (win in windowList.sortedByDescending { it.isActive }) {
+            .sortedWith(
+                compareByDescending<AccessibilityWindowInfo> { it.isFocused }
+                    .thenByDescending { it.isActive }
+                    .thenByDescending { it.layer }
+            )
+        for (win in windowList) {
             val root = runCatching { win.root }.getOrNull() ?: continue
             if (root.packageName?.toString() == packageName) continue
             val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
             if (focused != null && isPasteable(focused)) {
                 return focused
             }
+            findEditableInTree(root, requireFocused = true)?.let { return it }
         }
 
         val cached = lastEditableNode
@@ -262,10 +840,13 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
             }
         }
 
-        for (win in windowList.sortedByDescending { it.isActive }) {
+        if (activeRoot != null && activeRoot.packageName?.toString() != packageName) {
+            findEditableInTree(activeRoot, requireFocused = false)?.let { return it }
+        }
+        for (win in windowList) {
             val root = runCatching { win.root }.getOrNull() ?: continue
             if (root.packageName?.toString() == packageName) continue
-            findEditableInTree(root)?.let { return it }
+            findEditableInTree(root, requireFocused = false)?.let { return it }
         }
         return null
     }
@@ -277,11 +858,11 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun findEditableInTree(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
-        if (node == null) return null
-        if (node.isFocused && isPasteable(node)) return node
+    private fun findEditableInTree(node: AccessibilityNodeInfo?, requireFocused: Boolean, depth: Int = 0): AccessibilityNodeInfo? {
+        if (node == null || depth > 18) return null
+        if ((!requireFocused || node.isFocused) && isPasteable(node)) return node
         for (i in 0 until node.childCount) {
-            findEditableInTree(node.getChild(i))?.let { return it }
+            findEditableInTree(node.getChild(i), requireFocused, depth + 1)?.let { return it }
         }
         return null
     }

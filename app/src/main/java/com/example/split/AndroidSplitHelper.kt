@@ -15,6 +15,7 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.Display
 import android.view.WindowManager
+import com.example.overlay.EdgeOverlayStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -133,6 +134,12 @@ object AndroidSplitHelper {
             )
             context.startActivity(launchIntent)
             if (inMultiWindow) {
+                EdgeOverlayStatus.notifyFloatingWindowCue(
+                    packageName = "split:$packageName",
+                    label = appLabel,
+                    bounds = null,
+                    isSplitScreen = true
+                )
                 SplitLaunchResult.LaunchedAdjacent("Opened $appLabel in split view")
             } else {
                 SplitLaunchResult.RequiresSystemSplitHint(
@@ -178,6 +185,12 @@ object AndroidSplitHelper {
             }
 
             if (inMultiWindow) {
+                EdgeOverlayStatus.notifyFloatingWindowCue(
+                    packageName = "split:$primaryPackage+$secondaryPackage",
+                    label = "$primaryLabel + $secondaryLabel",
+                    bounds = null,
+                    isSplitScreen = true
+                )
                 SplitLaunchResult.LaunchedAdjacent("Split: $primaryLabel + $secondaryLabel")
             } else {
                 SplitLaunchResult.RequiresSystemSplitHint(
@@ -208,11 +221,7 @@ object AndroidSplitHelper {
                 Rect(0, 0, dm.widthPixels, dm.heightPixels)
             }
 
-            val (wFrac, hFrac) = when (sizePreset) {
-                "SMALL" -> 0.68f to 0.46f
-                "TALL" -> 0.84f to 0.72f
-                else -> 0.78f to 0.56f
-            }
+            val (wFrac, hFrac) = parseFloatingSizeFractions(sizePreset)
             val winW = (screenRect.width() * wFrac).toInt().coerceAtLeast(360)
             val winH = (screenRect.height() * hFrac).toInt().coerceAtLeast(420)
             val left = ((screenRect.width() - winW) / 2).coerceAtLeast(24)
@@ -246,6 +255,7 @@ object AndroidSplitHelper {
                     Intent.FLAG_ACTIVITY_MULTIPLE_TASK
             )
             context.startActivity(launchIntent, bundle)
+            EdgeOverlayStatus.notifyFloatingWindowCue(packageName, appLabel, bounds)
 
             if (isFreeformSupported(context)) {
                 FloatingLaunchResult.LaunchedFloating("Opened $appLabel")
@@ -256,6 +266,29 @@ object AndroidSplitHelper {
             }
         }.getOrElse {
             FloatingLaunchResult.Error("Unable to open $appLabel as floating window")
+        }
+    }
+
+    fun parseFloatingSizeFractions(sizePreset: String): Pair<Float, Float> {
+        if (sizePreset.startsWith("CUSTOM:")) {
+            val parts = sizePreset.removePrefix("CUSTOM:").split("x", ":")
+            val wPct = parts.getOrNull(0)?.toIntOrNull()?.coerceIn(45, 92) ?: 78
+            val hPct = parts.getOrNull(1)?.toIntOrNull()?.coerceIn(35, 86) ?: 58
+            return (wPct / 100f) to (hPct / 100f)
+        }
+        return when (sizePreset) {
+            "SMALL" -> 0.68f to 0.46f
+            "TALL" -> 0.84f to 0.72f
+            else -> 0.78f to 0.56f
+        }
+    }
+
+    fun formatSizePresetLabel(sizePreset: String): String {
+        return if (sizePreset.startsWith("CUSTOM:")) {
+            val (w, h) = parseFloatingSizeFractions(sizePreset)
+            "${(w * 100).toInt()}% × ${(h * 100).toInt()}% window"
+        } else {
+            "$sizePreset window"
         }
     }
 

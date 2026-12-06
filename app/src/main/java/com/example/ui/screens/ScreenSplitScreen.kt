@@ -53,6 +53,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.UUID
+import kotlin.math.roundToInt
 
 private val SplitPaneModes = listOf(
     "VISUAL" to "Visual Memory",
@@ -147,7 +148,17 @@ private fun FloatingAppsLauncherTab(
     var loadingApps by remember { mutableStateOf(true) }
     var search by remember { mutableStateOf("") }
     var sizePreset by remember { mutableStateOf("MEDIUM") }
+    var customWidthPct by remember { mutableFloatStateOf(78f) }
+    var customHeightPct by remember { mutableFloatStateOf(56f) }
     var statusMsg by remember { mutableStateOf<String?>(null) }
+
+    val activeSizePreset = remember(sizePreset, customWidthPct, customHeightPct) {
+        if (sizePreset == "CUSTOM") {
+            "CUSTOM:${customWidthPct.roundToInt().coerceIn(45, 92)}x${customHeightPct.roundToInt().coerceIn(35, 86)}"
+        } else {
+            sizePreset
+        }
+    }
 
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
@@ -270,13 +281,72 @@ private fun FloatingAppsLauncherTab(
                         Spacer(Modifier.width(6.dp))
                         Text("Open Mini-Pad")
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("SMALL" to "Compact", "MEDIUM" to "Medium", "TALL" to "Tall").forEach { (key, label) ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            "SMALL" to "Compact",
+                            "MEDIUM" to "Medium",
+                            "TALL" to "Tall",
+                            "CUSTOM" to "Custom"
+                        ).forEach { (key, label) ->
                             FilterChip(
                                 selected = sizePreset == key,
-                                onClick = { sizePreset = key },
-                                label = { Text(label) },
+                                onClick = {
+                                    sizePreset = key
+                                    when (key) {
+                                        "SMALL" -> {
+                                            customWidthPct = 68f
+                                            customHeightPct = 46f
+                                        }
+                                        "MEDIUM" -> {
+                                            customWidthPct = 78f
+                                            customHeightPct = 56f
+                                        }
+                                        "TALL" -> {
+                                            customWidthPct = 84f
+                                            customHeightPct = 72f
+                                        }
+                                    }
+                                },
+                                label = {
+                                    Text(
+                                        label,
+                                        maxLines = 1,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
                                 modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                    if (sizePreset == "CUSTOM") {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    "Width: ${customWidthPct.roundToInt()}%",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    "Height: ${customHeightPct.roundToInt()}%",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Slider(
+                                value = customWidthPct,
+                                onValueChange = { customWidthPct = it },
+                                valueRange = 45f..92f,
+                                modifier = Modifier.testTag("floating_custom_width_slider")
+                            )
+                            Slider(
+                                value = customHeightPct,
+                                onValueChange = { customHeightPct = it },
+                                valueRange = 35f..86f,
+                                modifier = Modifier.testTag("floating_custom_height_slider")
                             )
                         }
                     }
@@ -325,7 +395,11 @@ private fun FloatingAppsLauncherTab(
                         Icon(Icons.Default.PictureInPictureAlt, contentDescription = null, tint = ElectricIndigo)
                         Column(modifier = Modifier.weight(1f)) {
                             Text(app.label, style = MaterialTheme.typography.titleMedium)
-                            Text("${app.sizePreset} window", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            Text(
+                                AndroidSplitHelper.formatSizePresetLabel(app.sizePreset),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
                         }
                         FilledTonalButton(onClick = {
                             handleFloatApp(app.packageName, app.label, app.sizePreset)
@@ -389,7 +463,7 @@ private fun FloatingAppsLauncherTab(
                         }
                         IconButton(onClick = {
                             if (isPinned) onDeleteFloatingApp(app.packageName)
-                            else onSaveFloatingApp(FloatingAppItem(app.packageName, app.label, sizePreset))
+                            else onSaveFloatingApp(FloatingAppItem(app.packageName, app.label, activeSizePreset))
                         }) {
                             Icon(
                                 imageVector = if (isPinned) Icons.Default.PushPin else Icons.Default.AddCircleOutline,
@@ -398,7 +472,7 @@ private fun FloatingAppsLauncherTab(
                             )
                         }
                         FilledTonalButton(onClick = {
-                            handleFloatApp(app.packageName, app.label, sizePreset)
+                            handleFloatApp(app.packageName, app.label, activeSizePreset)
                         }) {
                             Text("Float")
                         }

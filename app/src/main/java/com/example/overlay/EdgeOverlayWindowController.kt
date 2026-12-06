@@ -4,10 +4,14 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.VibrationEffect
@@ -64,6 +68,20 @@ object EdgeOverlayStatus {
     private val _openMiniPadSignal = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val openMiniPadSignal: SharedFlow<Unit> = _openMiniPadSignal.asSharedFlow()
 
+    data class FloatingWindowCue(
+        val packageName: String,
+        val label: String,
+        val bounds: Rect?,
+        val isSplitScreen: Boolean = false,
+        val triggerId: Long = System.nanoTime()
+    )
+
+    private val _floatingWindowCue = MutableSharedFlow<FloatingWindowCue>(extraBufferCapacity = 4)
+    val floatingWindowCue: SharedFlow<FloatingWindowCue> = _floatingWindowCue.asSharedFlow()
+
+    private val _hideFloatingCloseSignal = MutableSharedFlow<Unit>(extraBufferCapacity = 2)
+    val hideFloatingCloseSignal: SharedFlow<Unit> = _hideFloatingCloseSignal.asSharedFlow()
+
     fun setServiceActive(active: Boolean) {
         _isServiceActive.value = active
         _isAnyOverlayActive.value = active || _isAccessibilityActive.value
@@ -77,6 +95,26 @@ object EdgeOverlayStatus {
     fun requestOpenMiniPad() {
         _openMiniPadSignal.tryEmit(Unit)
     }
+
+    fun notifyFloatingWindowCue(
+        packageName: String,
+        label: String,
+        bounds: Rect?,
+        isSplitScreen: Boolean = false
+    ) {
+        _floatingWindowCue.tryEmit(
+            FloatingWindowCue(
+                packageName = packageName,
+                label = label,
+                bounds = bounds?.let { Rect(it) },
+                isSplitScreen = isSplitScreen
+            )
+        )
+    }
+
+    fun requestHideFloatingClose() {
+        _hideFloatingCloseSignal.tryEmit(Unit)
+    }
 }
 
 class EdgeOverlayWindowController(
@@ -85,7 +123,8 @@ class EdgeOverlayWindowController(
     private val scope: CoroutineScope,
     private val overlayWindowType: Int,
     private val prefs: StudioPreferences,
-    private val db: AppDatabase
+    private val db: AppDatabase,
+    private val onAttachedStateChanged: ((Boolean) -> Unit)? = null
 ) {
     private var currentSettings = StudioSettings()
     private var currentClips: List<ClipboardPinEntity> = emptyList()
@@ -95,6 +134,8 @@ class EdgeOverlayWindowController(
     private var panelView: View? = null
     private var miniPadView: View? = null
     private var miniPadParams: WindowManager.LayoutParams? = null
+    private var miniPadCustomWidthPx: Int? = null
+    private var miniPadCustomHeightPx: Int? = null
     private var isMiniPadCollapsed = false
     private var isMiniPadCompact = false
     private val miniPadState = MiniPadSessionState()
@@ -106,6 +147,12 @@ class EdgeOverlayWindowController(
     private var observeJob: Job? = null
     private var miniPadSignalJob: Job? = null
     private var reattachJob: Job? = null
+    private var floatingCloseView: View? = null
+    private var floatingCloseParams: WindowManager.LayoutParams? = null
+    private var floatingCloseCue: EdgeOverlayStatus.FloatingWindowCue? = null
+    private var floatingCloseHideJob: Job? = null
+    private var floatingCueJob: Job? = null
+    private var floatingHideJob: Job? = null
 
     val isAttached: Boolean
         get() = handleView != null && addedToWindow
@@ -117,6 +164,7 @@ class EdgeOverlayWindowController(
         isDetaching = false
         currentSettings = initialSettings
         val attachedNow = attachEdgeHandle()
+        startFloatingCloseObservers()
         miniPadSignalJob?.cancel()
         miniPadSignalJob = scope.launch {
             EdgeOverlayStatus.openMiniPadSignal.collect {
@@ -168,7 +216,41 @@ class EdgeOverlayWindowController(
         return attachedNow
     }
 
+    fun attachFloatingCloseObserverOnly(initialSettings: StudioSettings) {
+        isDetaching = false
+        currentSettings = initialSettings
+        startFloatingCloseObservers()
+    }
+
+    fun detachFloatingCloseOnly() {
+        floatingCueJob?.cancel()
+        floatingCueJob = null
+        floatingHideJob?.cancel()
+        floatingHideJob = null
+        hideFloatingClosePill(immediate = true)
+    }
+
+    private fun startFloatingCloseObservers() {
+        floatingCueJob?.cancel()
+        floatingCueJob = scope.launch {
+            EdgeOverlayStatus.floatingWindowCue.collect { cue ->
+                if (!isDetaching) {
+                    showOrUpdateFloatingClosePill(cue)
+                }
+            }
+        }
+        floatingHideJob?.cancel()
+        floatingHideJob = scope.launch {
+            EdgeOverlayStatus.hideFloatingCloseSignal.collect {
+                hideFloatingClosePill(immediate = false)
+            }
+        }
+    }
+
     fun onConfigurationChanged() {
+        if (floatingCloseView != null) {
+            floatingCloseCue?.let { showOrUpdateFloatingClosePill(it) }
+        }
         if (!isAttached) return
         updateHandlePosition()
         updateHandleAppearance()
@@ -181,8 +263,15 @@ class EdgeOverlayWindowController(
     fun detach() {
         isDetaching = true
         addedToWindow = false
+        onAttachedStateChanged?.invoke(false)
         reattachJob?.cancel()
         reattachJob = null
+        floatingCueJob?.cancel()
+        floatingCueJob = null
+        floatingHideJob?.cancel()
+        floatingHideJob = null
+        floatingCloseHideJob?.cancel()
+        floatingCloseHideJob = null
         miniPadTimerJob?.cancel()
         miniPadTimerJob = null
         miniPadTimerDisplay = null
@@ -192,14 +281,20 @@ class EdgeOverlayWindowController(
         miniPadSignalJob = null
         observeJob?.cancel()
         observeJob = null
+        removeViewSafe(floatingCloseView)
         removeViewSafe(panelView)
         removeViewSafe(miniPadView)
         removeViewSafe(handleView)
+        floatingCloseView = null
+        floatingCloseParams = null
+        floatingCloseCue = null
         panelView = null
         miniPadView = null
         handleView = null
         handleParams = null
         miniPadParams = null
+        miniPadCustomWidthPx = null
+        miniPadCustomHeightPx = null
     }
 
     private fun dp(value: Int): Int = (value * context.resources.displayMetrics.density).toInt()
@@ -289,12 +384,14 @@ class EdgeOverlayWindowController(
             override fun onViewAttachedToWindow(v: View) {
                 if (v === handleView) {
                     addedToWindow = true
+                    onAttachedStateChanged?.invoke(true)
                 }
             }
 
             override fun onViewDetachedFromWindow(v: View) {
                 if (!isDetaching && v === handleView && currentSettings.globalOverlayEnabled) {
                     addedToWindow = false
+                    onAttachedStateChanged?.invoke(false)
                     reattachJob?.cancel()
                     reattachJob = scope.launch {
                         delay(300L)
@@ -361,6 +458,7 @@ class EdgeOverlayWindowController(
             handleView = container
             handleParams = params
             addedToWindow = true
+            onAttachedStateChanged?.invoke(true)
             return true
         }
         handleView = null
@@ -426,25 +524,9 @@ class EdgeOverlayWindowController(
         val isCompact = displayMode == "COMPACT"
         val isIconOnly = displayMode == "ICON_ONLY"
 
-        val rootScrim = object : FrameLayout(context) {
-            override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-                if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
-                    closeSidePanel()
-                    return true
-                }
-                return super.dispatchKeyEvent(event)
-            }
-
-            override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
-                super.onWindowFocusChanged(hasWindowFocus)
-                if (hasWindowFocus) {
-                    ClipboardAutoSync.syncAsync(context)
-                }
-            }
-        }.apply {
+        ClipboardAutoSync.syncAsync(context)
+        val rootScrim = FrameLayout(context).apply {
             setBackgroundColor(Color.parseColor(if (isDark) "#55020814" else "#330F172A"))
-            isFocusableInTouchMode = true
-            requestFocus()
             setOnClickListener { closeSidePanel() }
         }
 
@@ -656,12 +738,40 @@ class EdgeOverlayWindowController(
         val canAutoPaste = ActionBubbleAccessibilityService.instance != null
         if (pinned.isNotEmpty()) {
             if (!isIconOnly) {
-                list.addView(
-                    makeSectionLabel(
-                        "CLIPS",
-                        "#00E5C3"
+                if (canAutoPaste) {
+                    list.addView(
+                        makeSectionLabel(
+                            "CLIPS",
+                            "#00E5C3"
+                        )
                     )
-                )
+                } else {
+                    val clipsHeader = LinearLayout(context).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(dp(4), dp(8), dp(2), dp(4))
+                    }
+                    clipsHeader.addView(
+                        TextView(context).apply {
+                            text = "CLIPS"
+                            textSize = 10f
+                            setTypeface(typeface, Typeface.BOLD)
+                            setTextColor(Color.parseColor("#00E5C3"))
+                            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                        }
+                    )
+                    clipsHeader.addView(
+                        makeChipButton(
+                            label = if (isCompact) "Enable" else "Enable Paste",
+                            bgHex = if (isDark) "#164E63" else "#DBEAFE",
+                            textHex = if (isDark) "#00E5C3" else "#1D4ED8"
+                        ) {
+                            closeSidePanel()
+                            ActionBubbleAccessibilityService.openAccessibilitySettings(context)
+                        }
+                    )
+                    list.addView(clipsHeader)
+                }
             }
             pinned.forEach { clip ->
                 list.addView(
@@ -701,7 +811,9 @@ class EdgeOverlayWindowController(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
             overlayWindowType,
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         )
 
@@ -713,13 +825,25 @@ class EdgeOverlayWindowController(
     private fun openFloatingMiniPad() {
         if (miniPadView != null) {
             isMiniPadCollapsed = false
+            miniPadParams?.let { p ->
+                p.width = (miniPadCustomWidthPx ?: if (isMiniPadCompact) dp(236) else dp(292))
+                    .coerceIn(dp(196), (screenWidthPx() - dp(16)).coerceAtLeast(dp(220)))
+                p.height = miniPadCustomHeightPx
+                    ?.coerceIn(dp(184), (screenHeightPx() - dp(48)).coerceAtLeast(dp(220)))
+                    ?: WindowManager.LayoutParams.WRAP_CONTENT
+            }
             rebuildMiniPad()
             return
         }
         isMiniPadCollapsed = false
+        val initialW = (miniPadCustomWidthPx ?: if (isMiniPadCompact) dp(236) else dp(292))
+            .coerceIn(dp(196), (screenWidthPx() - dp(16)).coerceAtLeast(dp(220)))
+        val initialH = miniPadCustomHeightPx
+            ?.coerceIn(dp(184), (screenHeightPx() - dp(48)).coerceAtLeast(dp(220)))
+            ?: WindowManager.LayoutParams.WRAP_CONTENT
         val params = WindowManager.LayoutParams(
-            dp(292),
-            WindowManager.LayoutParams.WRAP_CONTENT,
+            initialW,
+            initialH,
             overlayWindowType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
@@ -727,7 +851,7 @@ class EdgeOverlayWindowController(
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = ((screenWidthPx() - dp(292)) / 2).coerceAtLeast(dp(16))
+            x = ((screenWidthPx() - initialW) / 2).coerceAtLeast(dp(16))
             y = dp(120)
         }
         miniPadParams = params
@@ -751,7 +875,7 @@ class EdgeOverlayWindowController(
                 cornerRadius = dp(22).toFloat()
                 setStroke(dp(1), Color.parseColor(if (isDark) "#66FFFFFF" else "#FFFFFFFF"))
             }
-            setPadding(dp(12), dp(10), dp(12), dp(12))
+            setPadding(dp(12), dp(10), dp(12), dp(8))
         }
 
         val bar = LinearLayout(context).apply {
@@ -769,16 +893,29 @@ class EdgeOverlayWindowController(
         val sizeBtn = if (!isMiniPadCollapsed) {
             makeChipButton(if (isMiniPadCompact) "L" else "S", if (isDark) "#164E63" else "#DBEAFE", if (isDark) "#00E5C3" else "#1D4ED8") {
                 isMiniPadCompact = !isMiniPadCompact
-                params.width = if (isMiniPadCompact) dp(236) else dp(292)
+                val presetW = if (isMiniPadCompact) dp(236) else dp(292)
+                miniPadCustomWidthPx = presetW
+                miniPadCustomHeightPx = null
+                params.width = presetW
+                params.height = WindowManager.LayoutParams.WRAP_CONTENT
                 rebuildMiniPad()
             }
         } else null
         val toggleBtn = makeChipButton(if (isMiniPadCollapsed) "+" else "−", if (isDark) "#22334D" else "#E2ECF9", if (isDark) "#E2E8F0" else "#1E293B") {
             isMiniPadCollapsed = !isMiniPadCollapsed
+            if (isMiniPadCollapsed) {
+                params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            }
             params.width = when {
                 isMiniPadCollapsed -> dp(176)
-                isMiniPadCompact -> dp(236)
-                else -> dp(292)
+                else -> (miniPadCustomWidthPx ?: if (isMiniPadCompact) dp(236) else dp(292))
+                    .coerceIn(dp(196), (screenWidthPx() - dp(16)).coerceAtLeast(dp(220)))
+            }
+            params.height = when {
+                isMiniPadCollapsed -> WindowManager.LayoutParams.WRAP_CONTENT
+                else -> miniPadCustomHeightPx
+                    ?.coerceIn(dp(184), (screenHeightPx() - dp(48)).coerceAtLeast(dp(220)))
+                    ?: WindowManager.LayoutParams.WRAP_CONTENT
             }
             rebuildMiniPad()
         }
@@ -820,7 +957,28 @@ class EdgeOverlayWindowController(
         container.addView(bar)
 
         if (!isMiniPadCollapsed) {
-            container.addView(
+            val hasCustomHeight = params.height > 0
+            val bodyScroll = ScrollView(context).apply {
+                isVerticalScrollBarEnabled = false
+                overScrollMode = View.OVER_SCROLL_NEVER
+                layoutParams = if (hasCustomHeight) {
+                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+                } else {
+                    LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    )
+                }
+            }
+            val bodyColumn = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT
+                )
+            }
+
+            bodyColumn.addView(
                 MiniPadContentBuilder.buildTabsRow(
                     context = context,
                     state = miniPadState,
@@ -836,7 +994,8 @@ class EdgeOverlayWindowController(
                 MiniPadTab.NOTES -> {
                     MiniPadContentBuilder.buildNotesTab(
                         context = context,
-                        container = container,
+                        container = bodyColumn,
+                        windowRoot = container,
                         params = params,
                         windowManager = windowManager,
                         scope = scope,
@@ -857,7 +1016,7 @@ class EdgeOverlayWindowController(
                 MiniPadTab.CALC -> {
                     MiniPadContentBuilder.buildCalculatorTab(
                         context = context,
-                        container = container,
+                        container = bodyColumn,
                         state = miniPadState,
                         isDark = isDark,
                         isCompact = isMiniPadCompact,
@@ -868,7 +1027,10 @@ class EdgeOverlayWindowController(
                 MiniPadTab.TIMER -> {
                     MiniPadContentBuilder.buildTimerTab(
                         context = context,
-                        container = container,
+                        container = bodyColumn,
+                        windowRoot = container,
+                        params = params,
+                        windowManager = windowManager,
                         state = miniPadState,
                         isDark = isDark,
                         isCompact = isMiniPadCompact,
@@ -881,15 +1043,130 @@ class EdgeOverlayWindowController(
                             miniPadState.timerRunning = false
                             miniPadState.timerDurationSeconds = secs
                             miniPadState.timerRemainingSeconds = secs
+                            params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                             rebuildMiniPad()
-                        }
+                        },
+                        onRebuildRequested = {
+                            if (!miniPadState.showCustomTimerEditor) {
+                                params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                            }
+                            rebuildMiniPad()
+                        },
+                        onToast = ::showToast
                     )
                 }
             }
+            bodyScroll.addView(bodyColumn)
+            container.addView(bodyScroll)
+
+            val footerRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(4) }
+            }
+            val resizeGrip = FrameLayout(context).apply {
+                contentDescription = "Resize Mini-Pad"
+                layoutParams = LinearLayout.LayoutParams(dp(44), dp(24))
+                val gripView = View(context).apply {
+                    background = buildResizeGripDrawable(isDark)
+                    layoutParams = FrameLayout.LayoutParams(dp(16), dp(16), Gravity.BOTTOM or Gravity.END)
+                }
+                addView(gripView)
+            }
+
+            var resizeDownX = 0f
+            var resizeDownY = 0f
+            var resizeStartW = 0
+            var resizeStartH = 0
+            var lockBodyWeightApplied = hasCustomHeight
+
+            resizeGrip.setOnTouchListener { _, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        resizeDownX = event.rawX
+                        resizeDownY = event.rawY
+                        resizeStartW = if (params.width > 0) params.width else container.width.coerceAtLeast(dp(200))
+                        resizeStartH = if (params.height > 0) params.height else container.height.coerceAtLeast(dp(200))
+                        if (!lockBodyWeightApplied) {
+                            lockBodyWeightApplied = true
+                            bodyScroll.layoutParams = LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT,
+                                0,
+                                1f
+                            )
+                            params.height = resizeStartH
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val minW = dp(196)
+                        val maxW = ((screenWidthPx() * 0.94f).toInt())
+                            .coerceAtMost((screenWidthPx() - params.x - dp(8)).coerceAtLeast(minW))
+                            .coerceAtLeast(minW)
+                        val minH = dp(184)
+                        val maxH = ((screenHeightPx() * 0.86f).toInt())
+                            .coerceAtMost((screenHeightPx() - params.y - dp(16)).coerceAtLeast(minH))
+                            .coerceAtLeast(minH)
+
+                        val targetW = (resizeStartW + (event.rawX - resizeDownX).toInt()).coerceIn(minW, maxW)
+                        val targetH = (resizeStartH + (event.rawY - resizeDownY).toInt()).coerceIn(minH, maxH)
+                        if (params.width != targetW || params.height != targetH) {
+                            params.width = targetW
+                            params.height = targetH
+                            runCatching { windowManager.updateViewLayout(container, params) }
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        miniPadCustomWidthPx = params.width
+                        miniPadCustomHeightPx = params.height
+                        isMiniPadCompact = params.width < dp(256)
+                        sizeBtn?.text = if (isMiniPadCompact) "L" else "S"
+                        true
+                    }
+                    else -> false
+                }
+            }
+
+            footerRow.addView(resizeGrip)
+            container.addView(footerRow)
         }
 
         miniPadView = container
         runCatching { windowManager.addView(container, params) }
+    }
+
+    private fun buildResizeGripDrawable(isDark: Boolean): Drawable {
+        val gripPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor(if (isDark) "#AA00E5C3" else "#AA1D4ED8")
+            strokeWidth = dp(2).toFloat().coerceAtLeast(2f)
+            strokeCap = Paint.Cap.ROUND
+            style = Paint.Style.STROKE
+        }
+        return object : Drawable() {
+            override fun draw(canvas: Canvas) {
+                val b = bounds
+                val w = b.width().toFloat()
+                val h = b.height().toFloat()
+                if (w <= 2f || h <= 2f) return
+                canvas.drawLine(w * 0.30f, h * 0.90f, w * 0.90f, h * 0.30f, gripPaint)
+                canvas.drawLine(w * 0.62f, h * 0.90f, w * 0.90f, h * 0.62f, gripPaint)
+            }
+
+            override fun setAlpha(alpha: Int) {
+                gripPaint.alpha = alpha
+            }
+
+            override fun setColorFilter(colorFilter: ColorFilter?) {
+                gripPaint.colorFilter = colorFilter
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+        }
     }
 
     private fun formatMiniPadHeaderTitle(): String {
@@ -1119,11 +1396,191 @@ class EdgeOverlayWindowController(
                 if (pasted) {
                     showToast("Pasted: ${clip.label}")
                 } else {
-                    showToast("Copied")
+                    showToast("Copied — tap text box to paste")
                 }
             }
         } else {
-            showToast("Copied: ${clip.label}")
+            val enabledInSettings = ActionBubbleAccessibilityService.isEnabled(context)
+            showToast(
+                if (enabledInSettings) "Copied — re-enable Accessibility to auto-paste"
+                else "Copied — enable Accessibility for 1-tap paste"
+            )
+        }
+    }
+
+    private fun showOrUpdateFloatingClosePill(cue: EdgeOverlayStatus.FloatingWindowCue) {
+        floatingCloseCue = cue
+        val outerW = dp(116)
+        val outerH = dp(48)
+        val screenW = screenWidthPx().coerceAtLeast(outerW + dp(16))
+        val screenH = screenHeightPx().coerceAtLeast(outerH + dp(64))
+        val bounds = cue.bounds
+
+        val targetX: Int
+        val targetY: Int
+        if (cue.isSplitScreen) {
+            if (bounds != null && !bounds.isEmpty) {
+                targetX = (bounds.centerX() - outerW / 2)
+                    .coerceIn(dp(8), (screenW - outerW - dp(8)).coerceAtLeast(dp(8)))
+                targetY = (bounds.centerY() - outerH / 2)
+                    .coerceIn(dp(26), (screenH - outerH - dp(26)).coerceAtLeast(dp(26)))
+            } else {
+                targetX = ((screenW - outerW) / 2).coerceAtLeast(dp(8))
+                targetY = ((screenH - outerH) / 2).coerceIn(dp(48), (screenH - outerH - dp(48)).coerceAtLeast(dp(48)))
+            }
+        } else if (bounds != null && bounds.width() > 0 && bounds.height() > 0) {
+            targetX = (bounds.centerX() - outerW / 2)
+                .coerceIn(dp(8), (screenW - outerW - dp(8)).coerceAtLeast(dp(8)))
+            targetY = (bounds.top - dp(24))
+                .coerceIn(dp(26), (screenH - outerH - dp(24)).coerceAtLeast(dp(26)))
+        } else {
+            targetX = ((screenW - outerW) / 2).coerceAtLeast(dp(8))
+            targetY = dp(52)
+        }
+
+        val existing = floatingCloseView
+        val existingParams = floatingCloseParams
+        if (existing != null && existingParams != null) {
+            existing.animate().cancel()
+            existing.isEnabled = true
+            existing.alpha = 1f
+            existingParams.x = targetX
+            existingParams.y = targetY
+            runCatching { windowManager.updateViewLayout(existing, existingParams) }
+        } else {
+            val isDark = isOverlayDarkMode()
+            val outer = FrameLayout(context).apply {
+                contentDescription = "Close floating window"
+                isClickable = true
+                isFocusable = false
+            }
+
+            val pill = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                background = GradientDrawable(
+                    GradientDrawable.Orientation.TOP_BOTTOM,
+                    if (isDark) intArrayOf(Color.parseColor("#F019253B"), Color.parseColor("#F50F172A"))
+                    else intArrayOf(Color.parseColor("#FAFFFFFF"), Color.parseColor("#F5FFF1F2"))
+                ).apply {
+                    cornerRadius = dp(17).toFloat()
+                    setStroke(dp(1), Color.parseColor(if (isDark) "#AAFF5C77" else "#BBE11D48"))
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    elevation = dp(6).toFloat()
+                }
+                setPadding(dp(12), dp(6), dp(14), dp(6))
+            }
+
+            val iconTv = TextView(context).apply {
+                text = "✕"
+                textSize = 12.5f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(Color.parseColor(if (isDark) "#FF5C77" else "#E11D48"))
+                setPadding(0, 0, dp(5), 0)
+            }
+            val labelTv = TextView(context).apply {
+                text = "Close"
+                textSize = 12f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(Color.parseColor(if (isDark) "#F8FAFC" else "#0F172A"))
+            }
+            pill.addView(iconTv)
+            pill.addView(labelTv)
+            outer.addView(
+                pill,
+                FrameLayout.LayoutParams(
+                    dp(102),
+                    dp(34),
+                    Gravity.CENTER
+                )
+            )
+
+            outer.setOnClickListener {
+                val activeCue = floatingCloseCue ?: cue
+                val acc = ActionBubbleAccessibilityService.instance
+                if (acc == null) {
+                    showToast("Enable Accessibility to close")
+                    hideFloatingClosePill(immediate = true)
+                } else {
+                    outer.isEnabled = false
+                    if (activeCue.isSplitScreen) {
+                        hideFloatingClosePill(immediate = true)
+                        acc.closeSplitScreen(activeCue.bounds) { closed ->
+                            if (!closed) {
+                                showToast("Drag split bar to edge")
+                            }
+                        }
+                    } else {
+                        acc.closeFloatingWindow(activeCue.packageName, activeCue.bounds) { closed ->
+                            hideFloatingClosePill(immediate = true)
+                            if (!closed) {
+                                showToast("Tap top bar to close")
+                            }
+                        }
+                    }
+                }
+            }
+
+            val params = WindowManager.LayoutParams(
+                outerW,
+                outerH,
+                overlayWindowType,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+                gravity = Gravity.TOP or Gravity.START
+                x = targetX
+                y = targetY
+            }
+
+            outer.alpha = 0f
+            val added = runCatching { windowManager.addView(outer, params) }.isSuccess
+            if (added) {
+                floatingCloseView = outer
+                floatingCloseParams = params
+                outer.animate().alpha(1f).setDuration(180L).start()
+            } else {
+                floatingCloseView = null
+                floatingCloseParams = null
+            }
+        }
+
+        val hideDelayMs = if (cue.isSplitScreen) 2800L else 3500L
+        floatingCloseHideJob?.cancel()
+        floatingCloseHideJob = scope.launch {
+            delay(hideDelayMs)
+            hideFloatingClosePill(immediate = false)
+        }
+    }
+
+    private fun hideFloatingClosePill(immediate: Boolean) {
+        floatingCloseHideJob?.cancel()
+        floatingCloseHideJob = null
+        val view = floatingCloseView ?: return
+        if (immediate) {
+            view.animate().cancel()
+            removeViewSafe(view)
+            floatingCloseView = null
+            floatingCloseParams = null
+            floatingCloseCue = null
+            return
+        }
+        view.animate().alpha(0f).setDuration(240L).start()
+        floatingCloseHideJob = scope.launch {
+            delay(250L)
+            if (floatingCloseView === view) {
+                removeViewSafe(view)
+                floatingCloseView = null
+                floatingCloseParams = null
+                floatingCloseCue = null
+            }
+            floatingCloseHideJob = null
         }
     }
 

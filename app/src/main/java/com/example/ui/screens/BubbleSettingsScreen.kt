@@ -179,6 +179,30 @@ fun BubbleSettingsScreen(
         }
     }
 
+    fun openSystemDisplayingOverAppsAlertSettings() {
+        val systemChannelIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, "android")
+                putExtra(Settings.EXTRA_CHANNEL_ID, "FOREGROUND_SERVICE")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        } else {
+            null
+        }
+        val openedSystemChannel = systemChannelIntent != null && runCatching {
+            context.startActivity(systemChannelIntent)
+        }.isSuccess
+        if (!openedSystemChannel) {
+            val systemAppAlerts = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, "android")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (runCatching { context.startActivity(systemAppAlerts) }.isFailure) {
+                openEdgeNotificationChannelSettings()
+            }
+        }
+    }
+
     val usingAccessibilityHost = hasAutoPastePermission && settings.notificationFreeEdgeMode
     val canRunGlobalOverlay = hasOverlayPermission || usingAccessibilityHost
     val isGlobalOverlayActive = settings.globalOverlayEnabled && canRunGlobalOverlay
@@ -347,9 +371,17 @@ fun BubbleSettingsScreen(
                                 Column {
                                     Text("Hide Persistent Notifications", style = MaterialTheme.typography.titleMedium)
                                     Text(
-                                        if (usingAccessibilityHost) "Active" else "Accessibility overlay mode",
+                                        when {
+                                            usingAccessibilityHost -> "Active • System alert hidden"
+                                            settings.notificationFreeEdgeMode -> "Enable Accessibility to hide"
+                                            else -> "Standard overlay notifications"
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = if (settings.notificationFreeEdgeMode && !usingAccessibilityHost) {
+                                            MaterialTheme.colorScheme.secondary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
                                     )
                                 }
                             }
@@ -386,12 +418,12 @@ fun BubbleSettingsScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             OutlinedButton(
-                                onClick = { openSystemOverlaySettings() },
+                                onClick = { openSystemDisplayingOverAppsAlertSettings() },
                                 modifier = Modifier
                                     .weight(1f)
-                                    .testTag("open_system_overlay_settings_btn")
+                                    .testTag("open_system_display_alert_settings_btn")
                             ) {
-                                Text("Overlay Settings", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("System Alert", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             OutlinedButton(
                                 onClick = { openEdgeNotificationChannelSettings() },
@@ -399,28 +431,41 @@ fun BubbleSettingsScreen(
                                     .weight(1f)
                                     .testTag("open_edge_notification_settings_btn")
                             ) {
-                                Text("Alert Settings", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("App Alerts", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
 
-                        OutlinedButton(
-                            onClick = {
-                                val appInfoIntent = Intent(
-                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                    Uri.parse("package:${context.packageName}")
-                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                runCatching { context.startActivity(appInfoIntent) }
-                                Toast.makeText(
-                                    context,
-                                    "Set Battery to Unrestricted",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("open_battery_keepalive_btn")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text("Battery & Autostart")
+                            OutlinedButton(
+                                onClick = { openSystemOverlaySettings() },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("open_system_overlay_settings_btn")
+                            ) {
+                                Text("Overlay", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val appInfoIntent = Intent(
+                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.parse("package:${context.packageName}")
+                                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    runCatching { context.startActivity(appInfoIntent) }
+                                    Toast.makeText(
+                                        context,
+                                        "Set Battery to Unrestricted",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("open_battery_keepalive_btn")
+                            ) {
+                                Text("Battery", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                     }
                 }

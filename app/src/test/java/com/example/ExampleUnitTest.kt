@@ -2,6 +2,7 @@ package com.example
 
 import com.example.data.local.OfflineMediaHelper
 import com.example.overlay.MiniPadCalculatorEngine
+import com.example.split.AndroidSplitHelper
 import com.example.ui.components.routeForStep
 import com.example.ui.components.stepDisplayName
 import com.example.ui.navigation.Routes
@@ -47,5 +48,19 @@ class ExampleUnitTest {
         assertEquals("12.34", MiniPadCalculatorEngine.appendToken("12.34", "."))
         assertEquals("12", MiniPadCalculatorEngine.appendToken("123", "⌫"))
         assertEquals("", MiniPadCalculatorEngine.appendToken("123", "C"))
+    }
+
+    @Test
+    fun floatingSizePresetParsing_clampsCustomAndFormatsLabels() {
+        val (cw, ch) = AndroidSplitHelper.parseFloatingSizeFractions("CUSTOM:82x64")
+        assertEquals(0.82f, cw, 0.001f)
+        assertEquals(0.64f, ch, 0.001f)
+
+        val (clampedW, clampedH) = AndroidSplitHelper.parseFloatingSizeFractions("CUSTOM:120x10")
+        assertEquals(0.92f, clampedW, 0.001f)
+        assertEquals(0.35f, clampedH, 0.001f)
+
+        assertEquals("82% × 64% window", AndroidSplitHelper.formatSizePresetLabel("CUSTOM:82x64"))
+        assertEquals("MEDIUM window", AndroidSplitHelper.formatSizePresetLabel("MEDIUM"))
     }
 }
