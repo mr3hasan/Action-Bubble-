@@ -2,11 +2,15 @@ package com.example.ui.screens
 
 import android.provider.Settings
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -124,7 +128,8 @@ fun ScreenSplitScreen(
             else -> InAppDualPaneWorkspace(
                 visualMemories = visualMemories,
                 patterns = patterns,
-                onQuickSaveNote = onQuickSaveNote
+                onQuickSaveNote = onQuickSaveNote,
+                onCloseDualPane = { activeTab = 0 }
             )
         }
     }
@@ -491,7 +496,8 @@ private fun AndroidTwoAppSplitTab(
 ) {
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
-    val isInMultiWindow = activity?.isInMultiWindowMode == true
+    val appInMultiWindow by EdgeOverlayStatus.isAppInMultiWindow.collectAsStateWithLifecycle()
+    val isInMultiWindow = appInMultiWindow || activity?.isInMultiWindowMode == true
 
     var installedApps by remember { mutableStateOf<List<InstalledAppInfo>>(emptyList()) }
     var loadingApps by remember { mutableStateOf(true) }
@@ -501,6 +507,7 @@ private fun AndroidTwoAppSplitTab(
     var pairName by remember { mutableStateOf("") }
     var feedbackMessage by remember { mutableStateOf<String?>(null) }
     var searchAppsQuery by remember { mutableStateOf("") }
+    var customSplitRatio by remember { mutableFloatStateOf(0.50f) }
 
     LaunchedEffect(Unit) {
         installedApps = AndroidSplitHelper.loadLaunchableApps(context)
@@ -561,6 +568,56 @@ private fun AndroidTwoAppSplitTab(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (isInMultiWindow) {
+                        val accConnected by ActionBubbleAccessibilityService.isConnected.collectAsStateWithLifecycle()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    val acc = ActionBubbleAccessibilityService.instance
+                                    if (acc != null) {
+                                        acc.closeSplitScreen(null) { closed ->
+                                            if (!closed) {
+                                                feedbackMessage = "Drag split bar to edge to close"
+                                            }
+                                        }
+                                    } else {
+                                        Toast.makeText(
+                                            context,
+                                            "Enable Accessibility to auto-close split",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                        ActionBubbleAccessibilityService.openAccessibilitySettings(context)
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.error,
+                                    contentColor = MaterialTheme.colorScheme.onError
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("close_split_screen_btn")
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (accConnected) "Close Split" else "Exit Split (Enable)")
+                            }
+                            if (!accConnected && activity != null) {
+                                OutlinedButton(
+                                    onClick = { activity.finishAndRemoveTask() },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("close_this_pane_btn")
+                                ) {
+                                    Text("Close This App")
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -694,6 +751,62 @@ private fun AndroidTwoAppSplitTab(
                             Icon(Icons.Default.Splitscreen, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Launch Split")
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        val topPct = (customSplitRatio * 100f).roundToInt().coerceIn(15, 85)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Custom Freeform Ratio",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "$topPct% / ${100 - topPct}%",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = ElectricIndigo,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Slider(
+                            value = customSplitRatio,
+                            onValueChange = { customSplitRatio = it },
+                            valueRange = 0.15f..0.85f,
+                            modifier = Modifier.testTag("custom_freeform_split_slider")
+                        )
+                        FilledTonalButton(
+                            onClick = {
+                                val a1 = app1 ?: return@FilledTonalButton
+                                val a2 = app2 ?: return@FilledTonalButton
+                                val res = AndroidSplitHelper.launchTwoAppsFreeformSplit(
+                                    context = context,
+                                    primaryPackage = a1.packageName,
+                                    primaryLabel = a1.label,
+                                    secondaryPackage = a2.packageName,
+                                    secondaryLabel = a2.label,
+                                    topRatio = customSplitRatio
+                                )
+                                feedbackMessage = when (res) {
+                                    is FloatingLaunchResult.LaunchedFloating -> res.message
+                                    is FloatingLaunchResult.RequiresFreeformHint -> res.message
+                                    is FloatingLaunchResult.Error -> res.message
+                                }
+                            },
+                            enabled = app1 != null && app2 != null,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("launch_freeform_ratio_split_btn")
+                        ) {
+                            Icon(Icons.Default.PictureInPictureAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Free Resize Split ($topPct/${100 - topPct})")
                         }
                     }
                 }
@@ -959,11 +1072,21 @@ private fun AppPickerDialog(
 private fun InAppDualPaneWorkspace(
     visualMemories: List<VisualMemoryEntity>,
     patterns: List<PatternPresetEntity>,
-    onQuickSaveNote: (String, String) -> Unit
+    onQuickSaveNote: (String, String) -> Unit,
+    onCloseDualPane: () -> Unit = {}
 ) {
     var topPaneMode by remember { mutableStateOf("VISUAL") }
     var bottomPaneMode by remember { mutableStateOf("NOTE") }
     var splitRatio by remember { mutableFloatStateOf(0.46f) }
+    var isDraggingDivider by remember { mutableStateOf(false) }
+    var showClosePill by remember { mutableStateOf(false) }
+
+    LaunchedEffect(showClosePill) {
+        if (showClosePill) {
+            delay(2800L)
+            showClosePill = false
+        }
+    }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -981,18 +1104,31 @@ private fun InAppDualPaneWorkspace(
                 onQuickSaveNote = onQuickSaveNote,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(splitRatio.coerceIn(0.25f, 0.75f))
+                    .weight(splitRatio.coerceIn(0.12f, 0.88f))
             )
 
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(26.dp)
+                    .height(34.dp)
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onLongPress = { showClosePill = true },
+                            onTap = { showClosePill = !showClosePill }
+                        )
+                    }
                     .pointerInput(totalHeightPx) {
-                        detectDragGestures { change, dragAmount ->
+                        detectDragGestures(
+                            onDragStart = {
+                                isDraggingDivider = true
+                                showClosePill = true
+                            },
+                            onDragEnd = { isDraggingDivider = false },
+                            onDragCancel = { isDraggingDivider = false }
+                        ) { change, dragAmount ->
                             change.consume()
                             val deltaRatio = dragAmount.y / totalHeightPx
-                            splitRatio = (splitRatio + deltaRatio).coerceIn(0.25f, 0.75f)
+                            splitRatio = (splitRatio + deltaRatio).coerceIn(0.12f, 0.88f)
                         }
                     }
                     .testTag("screen_split_divider"),
@@ -1000,11 +1136,71 @@ private fun InAppDualPaneWorkspace(
             ) {
                 Box(
                     modifier = Modifier
-                        .width(58.dp)
+                        .width(64.dp)
                         .height(5.dp)
                         .clip(RoundedCornerShape(50))
                         .background(MaterialTheme.colorScheme.primary)
                 )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (isDraggingDivider) {
+                        val topPct = (splitRatio * 100f).roundToInt().coerceIn(12, 88)
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer
+                        ) {
+                            Text(
+                                text = "$topPct% / ${100 - topPct}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    } else {
+                        Spacer(Modifier.width(1.dp))
+                    }
+
+                    AnimatedVisibility(
+                        visible = showClosePill,
+                        enter = fadeIn(),
+                        exit = fadeOut()
+                    ) {
+                        Surface(
+                            onClick = {
+                                showClosePill = false
+                                onCloseDualPane()
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            modifier = Modifier.testTag("dual_pane_close_pill")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Close Dual Pane",
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Close",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             SplitPaneContainer(
@@ -1016,7 +1212,7 @@ private fun InAppDualPaneWorkspace(
                 onQuickSaveNote = onQuickSaveNote,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight((1f - splitRatio).coerceIn(0.25f, 0.75f))
+                    .weight((1f - splitRatio).coerceIn(0.12f, 0.88f))
             )
         }
     }

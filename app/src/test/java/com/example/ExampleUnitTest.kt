@@ -2,12 +2,15 @@ package com.example
 
 import com.example.data.local.OfflineMediaHelper
 import com.example.overlay.MiniPadCalculatorEngine
+import com.example.recorder.ScreenRecordCropRegion
 import com.example.split.AndroidSplitHelper
 import com.example.ui.components.routeForStep
 import com.example.ui.components.stepDisplayName
 import com.example.ui.navigation.Routes
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ExampleUnitTest {
@@ -62,5 +65,25 @@ class ExampleUnitTest {
 
         assertEquals("82% × 64% window", AndroidSplitHelper.formatSizePresetLabel("CUSTOM:82x64"))
         assertEquals("MEDIUM window", AndroidSplitHelper.formatSizePresetLabel("MEDIUM"))
+    }
+
+    @Test
+    fun screenRecordCropRegion_computesAlignedDimensions() {
+        assertTrue(ScreenRecordCropRegion.FULL_SCREEN.isFullScreen())
+        val halfTop = ScreenRecordCropRegion(0f, 0f, 1f, 0.5f)
+        assertFalse(halfTop.isFullScreen())
+
+        val (w, h) = halfTop.computeOutputSize(1080, 2400, maxLongSide = 1280)
+        assertEquals(0, w % 16)
+        assertEquals(0, h % 16)
+        assertTrue(w in 128..1280)
+        assertTrue(h in 128..1280)
+        assertEquals(1088, w)
+        assertEquals(1200, h)
+
+        val clamped = ScreenRecordCropRegion(-0.2f, 0.5f, -0.1f, 0.51f).clamped()
+        assertTrue(clamped.leftFrac >= 0f)
+        assertTrue(clamped.widthFrac >= 0.12f - 0.0001f)
+        assertTrue(clamped.heightFrac >= 0.12f - 0.0001f)
     }
 }

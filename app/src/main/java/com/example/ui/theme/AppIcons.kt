@@ -295,4 +295,16 @@ object AppIcons {
     val VerifiedUser: ImageVector by lazy {
         mIcon("VerifiedUser", "M12,1L3,5v6c0,5.55 3.84,10.74 9,12 5.16,-1.26 9,-6.45 9,-12V5l-9,-4zM10,17l-4,-4 1.41,-1.41L10,14.17l6.59,-6.59L18,9l-8,8z")
     }
+    val Videocam: ImageVector by lazy {
+        mIcon("Videocam", "M17,10.5V7c0,-0.55 -0.45,-1 -1,-1H4c-0.55,0 -1,0.45 -1,1v10c0,0.55 0.45,1 1,1h12c0.55,0 1,-0.45 1,-1v-3.5l4,4v-11l-4,4z")
+    }
+    val Crop: ImageVector by lazy {
+        mIcon("Crop", "M17,15h2V7c0,-1.1 -0.9,-2 -2,-2H9v2h8v8zM7,17V1H5v4H1v2h4v10c0,1.1 0.9,2 2,2h10v4h2v-4h4v-2H7z")
+    }
+    val FiberManualRecord: ImageVector by lazy {
+        mIcon("FiberManualRecord", "M12,12m-8,0a8,8 0,1 1,16 0a8,8 0,1 1,-16 0")
+    }
+    val Movie: ImageVector by lazy {
+        mIcon("Movie", "M18,4l2,4h-3l-2,-4h-2l2,4h-3l-2,-4H8l2,4H7L5,4H4c-1.1,0 -1.99,0.9 -1.99,2L2,18c0,1.1 0.9,2 2,2h16c1.1,0 2,-0.9 2,-2V4h-4z")
+    }
 }

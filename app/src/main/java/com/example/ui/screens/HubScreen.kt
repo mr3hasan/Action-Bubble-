@@ -581,6 +581,22 @@ fun HubScreen(
                         onClick = { onNavigate(Routes.ROUTE_IMAGE_TO_PDF) }
                     )
                 }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    StudioModuleCard(
+                        title = "Screen Recorder",
+                        subtitle = "Area crop & voice",
+                        icon = AppIcons.Videocam,
+                        accentColor = CoralRose,
+                        badgeText = "AREA + MIC",
+                        tagName = "module_screen_recorder",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { onNavigate(Routes.ROUTE_SCREEN_RECORDER) }
+                    )
+                }
             }
         }
 

@@ -76,6 +76,18 @@ fun StudioHubScreen(
                     onClick = { onNavigate(Routes.ROUTE_SCREEN_SPLIT) }
                 )
             }
+            item {
+                StudioModuleCard(
+                    title = "Screen Recorder",
+                    subtitle = "Area selection, full screen & voice",
+                    icon = AppIcons.Videocam,
+                    accentColor = CoralRose,
+                    badgeText = "AREA + MIC",
+                    tagName = "studio_screen_recorder",
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { onNavigate(Routes.ROUTE_SCREEN_RECORDER) }
+                )
+            }
         }
     }
 }

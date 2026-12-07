@@ -22,6 +22,7 @@ data class StudioSettings(
     val vaultLockEnabled: Boolean = false,
     val bubbleActions: List<String> = listOf(
         "SCREENSHOT",
+        "SCREEN_RECORD",
         "VOICE_MEMO",
         "SCREEN_SPLIT",
         "CLIPBOARD",
@@ -71,7 +72,7 @@ class StudioPreferences(private val context: Context) {
     }
 
     val settingsFlow: Flow<StudioSettings> = context.studioDataStore.data.map { prefs ->
-        val defaultActions = "SCREENSHOT,VOICE_MEMO,SCREEN_SPLIT,CLIPBOARD,IMAGE_PDF,MEASURE_MATE,QUICK_NOTE"
+        val defaultActions = "SCREENSHOT,SCREEN_RECORD,VOICE_MEMO,SCREEN_SPLIT,CLIPBOARD,IMAGE_PDF,MEASURE_MATE,QUICK_NOTE"
         val actionsRaw = prefs[Keys.BUBBLE_ACTIONS] ?: defaultActions
         val splitPairsRaw = prefs[Keys.SPLIT_PAIRS] ?: ""
         val floatingAppsRaw = prefs[Keys.FLOATING_APPS] ?: ""

@@ -18,6 +18,7 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import android.widget.Toast
 import com.example.clipboard.ClipboardAutoSync
 import com.example.data.local.AppDatabase
 import com.example.data.local.StudioPreferences
@@ -267,6 +268,21 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
                 }
             }
 
+            // MIUI / OEM Floating Windows: swipe up from bottom handle bar to dismiss
+            val screen = currentScreenBounds()
+            val swipeStartX = winBounds.centerX().toFloat().coerceIn(8f, (screen.right - 8).toFloat().coerceAtLeast(16f))
+            val swipeStartY = (winBounds.bottom - dpPx(10)).toFloat().coerceIn(8f, (screen.bottom - 8).toFloat().coerceAtLeast(16f))
+            val swipeEndY = (screen.top + dpPx(24)).toFloat().coerceAtMost(winBounds.top.toFloat())
+            val swipedUp = dispatchSwipeGesture(swipeStartX, swipeStartY, swipeStartX, swipeEndY, 340L)
+            if (swipedUp) {
+                delay(300L)
+                if (findRawFreeformWindow(resolvedPkg, winBounds) == null) {
+                    clearFloatingTracking()
+                    onResult(true)
+                    return@launch
+                }
+            }
+
             repeat(3) {
                 val currentWin = findRawFreeformWindow(resolvedPkg, targetBounds)
                 if (currentWin == null) {
@@ -292,11 +308,109 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
         }
     }
 
+    fun getActiveFloatingWindowInfo(): Triple<String, String, Rect>? {
+        val detected = findActiveFreeformWindow(lastFloatingPkg) ?: return null
+        return Triple(detected.packageName, resolveAppLabel(detected.packageName), Rect(detected.bounds))
+    }
+
+    fun resizeFloatingWindow(
+        targetPackage: String?,
+        oldBounds: Rect,
+        newBounds: Rect,
+        onResult: (Boolean) -> Unit
+    ) {
+        scope.launch {
+            val win = findRawFreeformWindow(targetPackage, oldBounds)
+            val resolvedPkg = win?.let { runCatching { it.root?.packageName?.toString() }.getOrNull() } ?: targetPackage
+            val startBounds = win?.let { Rect().also { r -> it.getBoundsInScreen(r) } } ?: Rect(oldBounds)
+            val screen = currentScreenBounds()
+            val inset = dpPx(8)
+
+            val startX = (startBounds.right - inset).toFloat().coerceIn(8f, (screen.right - 8).toFloat().coerceAtLeast(16f))
+            val startY = (startBounds.bottom - inset).toFloat().coerceIn(8f, (screen.bottom - 8).toFloat().coerceAtLeast(16f))
+            val endX = (newBounds.right - inset).toFloat().coerceIn(8f, (screen.right - 8).toFloat().coerceAtLeast(16f))
+            val endY = (newBounds.bottom - inset).toFloat().coerceIn(8f, (screen.bottom - 8).toFloat().coerceAtLeast(16f))
+
+            var resized = false
+            if (abs(endX - startX) > dpPx(4) || abs(endY - startY) > dpPx(4)) {
+                val ok = dispatchSwipeGesture(startX, startY, endX, endY, 480L)
+                if (ok) {
+                    delay(260L)
+                    val after = findRawFreeformWindow(resolvedPkg, newBounds)?.let {
+                        Rect().also { r -> it.getBoundsInScreen(r) }
+                    }
+                    if (after != null && (abs(after.width() - startBounds.width()) > dpPx(6) ||
+                            abs(after.height() - startBounds.height()) > dpPx(6))
+                    ) {
+                        resized = true
+                        lastFloatingPkg = resolvedPkg
+                        lastFloatingBounds = after
+                    }
+                }
+            }
+
+            if (!resized && (abs(newBounds.width() - startBounds.width()) > dpPx(6) ||
+                    abs(newBounds.height() - startBounds.height()) > dpPx(6))
+            ) {
+                val altStartX = (startBounds.left + inset).toFloat().coerceIn(8f, (screen.right - 8).toFloat().coerceAtLeast(16f))
+                val altStartY = (startBounds.bottom - inset).toFloat().coerceIn(8f, (screen.bottom - 8).toFloat().coerceAtLeast(16f))
+                val altEndX = (newBounds.left + inset).toFloat().coerceIn(8f, (screen.right - 8).toFloat().coerceAtLeast(16f))
+                val altEndY = (newBounds.bottom - inset).toFloat().coerceIn(8f, (screen.bottom - 8).toFloat().coerceAtLeast(16f))
+                val okAlt = dispatchSwipeGesture(altStartX, altStartY, altEndX, altEndY, 480L)
+                if (okAlt) {
+                    delay(260L)
+                    val afterAlt = findRawFreeformWindow(resolvedPkg, newBounds)?.let {
+                        Rect().also { r -> it.getBoundsInScreen(r) }
+                    }
+                    if (afterAlt != null && (abs(afterAlt.width() - startBounds.width()) > dpPx(6) ||
+                            abs(afterAlt.height() - startBounds.height()) > dpPx(6))
+                    ) {
+                        resized = true
+                        lastFloatingPkg = resolvedPkg
+                        lastFloatingBounds = afterAlt
+                    }
+                }
+            }
+
+            onResult(resized)
+        }
+    }
+
+    fun isSplitScreenActiveNow(): Boolean = detectSplitScreenState() != null
+
+    fun triggerActiveCloseCue(): Boolean {
+        val split = detectSplitScreenState()
+        if (split != null) {
+            lastSplitActive = true
+            lastSplitDividerBounds = Rect(split.dividerBounds)
+            EdgeOverlayStatus.notifyFloatingWindowCue(
+                packageName = "split:${split.topOrLeftPkg}+${split.bottomOrRightPkg}",
+                label = "Split Screen",
+                bounds = split.dividerBounds,
+                isSplitScreen = true
+            )
+            return true
+        }
+        val floating = findActiveFreeformWindow(lastFloatingPkg)
+        if (floating != null) {
+            lastFloatingPkg = floating.packageName
+            lastFloatingBounds = Rect(floating.bounds)
+            EdgeOverlayStatus.notifyFloatingWindowCue(
+                packageName = floating.packageName,
+                label = resolveAppLabel(floating.packageName),
+                bounds = floating.bounds,
+                isSplitScreen = false
+            )
+            return true
+        }
+        return false
+    }
+
     fun closeSplitScreen(dividerBoundsHint: Rect?, onResult: (Boolean) -> Unit) {
         scope.launch {
             delay(80L)
             val split = detectSplitScreenState()
-            if (split == null) {
+            if (split == null && dividerBoundsHint == null) {
                 clearSplitTracking()
                 onResult(true)
                 return@launch
@@ -318,42 +432,56 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
             }
 
             val screen = currentScreenBounds()
-            val divRect = split.dividerBounds.takeIf { !it.isEmpty } ?: dividerBoundsHint ?: Rect(
-                screen.centerX() - dpPx(24),
-                screen.centerY() - dpPx(12),
-                screen.centerX() + dpPx(24),
-                screen.centerY() + dpPx(12)
-            )
-            val startX = divRect.centerX().toFloat().coerceIn(8f, (screen.right - 8).toFloat().coerceAtLeast(16f))
-            val startY = divRect.centerY().toFloat().coerceIn(8f, (screen.bottom - 8).toFloat().coerceAtLeast(16f))
+            val isHoriz = split?.isHorizontalSplit ?: (
+                dividerBoundsHint == null || dividerBoundsHint.width() >= dividerBoundsHint.height()
+                )
+            val divRect = split?.dividerBounds?.takeIf { !it.isEmpty }
+                ?: dividerBoundsHint?.takeIf { !it.isEmpty }
+                ?: Rect(
+                    screen.centerX() - dpPx(32),
+                    screen.centerY() - dpPx(12),
+                    screen.centerX() + dpPx(32),
+                    screen.centerY() + dpPx(12)
+                )
+            val startX = if (isHoriz) {
+                screen.centerX().toFloat()
+            } else {
+                divRect.centerX().toFloat().coerceIn(8f, (screen.right - 8).toFloat().coerceAtLeast(16f))
+            }
+            val startY = if (isHoriz) {
+                divRect.centerY().toFloat().coerceIn(8f, (screen.bottom - 8).toFloat().coerceAtLeast(16f))
+            } else {
+                screen.centerY().toFloat()
+            }
 
-            val (endX, endY) = if (split.isHorizontalSplit) {
-                if (split.bottomOrRightPkg == packageName && split.topOrLeftPkg != packageName) {
-                    startX to (screen.top + 2).toFloat()
+            val edgePad = dpPx(4).toFloat()
+            val (endX, endY) = if (isHoriz) {
+                if (split != null && split.bottomOrRightPkg == packageName && split.topOrLeftPkg != packageName) {
+                    startX to (screen.top + edgePad)
                 } else {
-                    startX to (screen.bottom - 2).toFloat()
+                    startX to (screen.bottom - edgePad)
                 }
             } else {
-                if (split.bottomOrRightPkg == packageName && split.topOrLeftPkg != packageName) {
-                    (screen.left + 2).toFloat() to startY
+                if (split != null && split.bottomOrRightPkg == packageName && split.topOrLeftPkg != packageName) {
+                    (screen.left + edgePad) to startY
                 } else {
-                    (screen.right - 2).toFloat() to startY
+                    (screen.right - edgePad) to startY
                 }
             }
 
-            val firstGestureOk = dispatchSwipeGesture(startX, startY, endX, endY, 330L)
+            val firstGestureOk = dispatchSwipeGesture(startX, startY, endX, endY, 430L)
             if (firstGestureOk) {
-                delay(360L)
+                delay(380L)
                 if (detectSplitScreenState() == null) {
                     clearSplitTracking()
                     onResult(true)
                     return@launch
                 }
-                val altEndX = if (split.isHorizontalSplit) startX else (screen.left + 2).toFloat()
-                val altEndY = if (split.isHorizontalSplit) (screen.top + 2).toFloat() else startY
+                val altEndX = if (isHoriz) startX else (screen.left + edgePad)
+                val altEndY = if (isHoriz) (screen.top + edgePad) else startY
                 if (altEndX != endX || altEndY != endY) {
-                    dispatchSwipeGesture(startX, startY, altEndX, altEndY, 330L)
-                    delay(360L)
+                    dispatchSwipeGesture(startX, startY, altEndX, altEndY, 430L)
+                    delay(380L)
                 }
             }
 
@@ -408,7 +536,6 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
         val isContentUpdate = eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
 
         if (!isLongClick && !isViewClick && !isWindowTransition && !isContentUpdate) return
-        if ((isLongClick || isViewClick) && event.packageName?.toString() == packageName) return
 
         val now = SystemClock.elapsedRealtime()
         if (isContentUpdate && now - lastFloatingScanMs < 160L) return
@@ -443,6 +570,8 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
             clearSplitTracking()
             EdgeOverlayStatus.requestHideFloatingClose()
         }
+
+        if ((isLongClick || isViewClick) && event.packageName?.toString() == packageName) return
 
         val detected = findActiveFreeformWindow(lastFloatingPkg)
         if (detected == null) {
@@ -492,13 +621,17 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
         val windowList = runCatching { windows }.getOrNull().orEmpty()
         if (windowList.isEmpty()) return null
 
-        val minPx = dpPx(110)
+        val minPx = dpPx(56)
         val appPanes = windowList.mapNotNull { win ->
             if (win.type != AccessibilityWindowInfo.TYPE_APPLICATION) return@mapNotNull null
-            val pkg = runCatching { win.root?.packageName?.toString() }.getOrNull() ?: return@mapNotNull null
+            val pkg = runCatching { win.root?.packageName?.toString() }.getOrNull()
+                ?: "pane_${win.id}"
             if (pkg == "com.android.systemui") return@mapNotNull null
             val rect = Rect().also { win.getBoundsInScreen(it) }
             if (rect.width() < minPx || rect.height() < minPx) return@mapNotNull null
+            val isFullScreen = rect.width() >= screen.width() * 0.94f &&
+                rect.height() >= screen.height() * 0.94f
+            if (isFullScreen) return@mapNotNull null
             Triple(win, pkg, rect)
         }
 
@@ -508,15 +641,15 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
         }
         if (dividerWin != null) {
             val divRect = Rect().also { dividerWin.getBoundsInScreen(it) }
-            if (!divRect.isEmpty && appPanes.isNotEmpty()) {
+            if (!divRect.isEmpty) {
                 val isHorizontalSplit = divRect.width() >= divRect.height()
                 val sorted = if (isHorizontalSplit) {
                     appPanes.sortedBy { it.third.top }
                 } else {
                     appPanes.sortedBy { it.third.left }
                 }
-                val firstPkg = sorted.first().second
-                val secondPkg = sorted.last().second
+                val firstPkg = sorted.firstOrNull()?.second ?: "split_first"
+                val secondPkg = sorted.lastOrNull()?.second ?: "split_second"
                 return DetectedSplitState(
                     topOrLeftPkg = firstPkg,
                     bottomOrRightPkg = secondPkg,
@@ -527,16 +660,16 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
         }
 
         if (appPanes.size < 2) return null
-        val disjoinTol = dpPx(12)
+        val disjoinTol = dpPx(20)
 
         for (i in 0 until appPanes.size) {
             val (_, pkgA, rectA) = appPanes[i]
             for (j in i + 1 until appPanes.size) {
                 val (_, pkgB, rectB) = appPanes[j]
-                if (rectA.width() >= screen.width() * 0.85f &&
-                    rectB.width() >= screen.width() * 0.85f &&
-                    rectA.height() <= screen.height() * 0.85f &&
-                    rectB.height() <= screen.height() * 0.85f &&
+                if (rectA.width() >= screen.width() * 0.80f &&
+                    rectB.width() >= screen.width() * 0.80f &&
+                    rectA.height() <= screen.height() * 0.93f &&
+                    rectB.height() <= screen.height() * 0.93f &&
                     max(rectA.top, rectB.top) >= min(rectA.bottom, rectB.bottom) - disjoinTol
                 ) {
                     val topPkg = if (rectA.top <= rectB.top) pkgA else pkgB
@@ -544,7 +677,7 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
                     val tRect = if (rectA.top <= rectB.top) rectA else rectB
                     val bRect = if (rectA.top <= rectB.top) rectB else rectA
                     val divTop = tRect.bottom.coerceAtMost(bRect.top)
-                    val divBottom = max(tRect.bottom, bRect.top).coerceAtLeast(divTop + dpPx(12))
+                    val divBottom = max(tRect.bottom, bRect.top).coerceAtLeast(divTop + dpPx(14))
                     return DetectedSplitState(
                         topOrLeftPkg = topPkg,
                         bottomOrRightPkg = botPkg,
@@ -553,10 +686,10 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
                     )
                 }
 
-                if (rectA.height() >= screen.height() * 0.84f &&
-                    rectB.height() >= screen.height() * 0.84f &&
-                    rectA.width() <= screen.width() * 0.85f &&
-                    rectB.width() <= screen.width() * 0.85f &&
+                if (rectA.height() >= screen.height() * 0.80f &&
+                    rectB.height() >= screen.height() * 0.80f &&
+                    rectA.width() <= screen.width() * 0.93f &&
+                    rectB.width() <= screen.width() * 0.93f &&
                     max(rectA.left, rectB.left) >= min(rectA.right, rectB.right) - disjoinTol
                 ) {
                     val leftPkg = if (rectA.left <= rectB.left) pkgA else pkgB
@@ -564,7 +697,7 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
                     val lRect = if (rectA.left <= rectB.left) rectA else rectB
                     val rRect = if (rectA.left <= rectB.left) rectB else rectA
                     val divLeft = lRect.right.coerceAtMost(rRect.left)
-                    val divRight = max(lRect.right, rRect.left).coerceAtLeast(divLeft + dpPx(12))
+                    val divRight = max(lRect.right, rRect.left).coerceAtLeast(divLeft + dpPx(14))
                     return DetectedSplitState(
                         topOrLeftPkg = leftPkg,
                         bottomOrRightPkg = rightPkg,
@@ -604,11 +737,11 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
     private fun isFreeformCandidate(win: AccessibilityWindowInfo, screen: Rect): Pair<String, Rect>? {
         if (win.type != AccessibilityWindowInfo.TYPE_APPLICATION) return null
         val winPkg = runCatching { win.root?.packageName?.toString() }.getOrNull()
-        if (winPkg.isNullOrBlank() || winPkg == packageName) return null
+        if (winPkg.isNullOrBlank() || winPkg == packageName || winPkg == "com.android.systemui") return null
         val bounds = Rect().also { win.getBoundsInScreen(it) }
-        val minPx = dpPx(110)
-        val maxW = (screen.width() * 0.94f).toInt()
-        val maxH = (screen.height() * 0.91f).toInt()
+        val minPx = dpPx(96)
+        val maxW = (screen.width() * 0.95f).toInt()
+        val maxH = (screen.height() * 0.93f).toInt()
         if (bounds.width() !in minPx..maxW || bounds.height() !in minPx..maxH) return null
         return winPkg to bounds
     }
@@ -894,9 +1027,20 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
         }
 
         fun openAccessibilitySettings(context: Context) {
+            val componentId = ComponentName(context, ActionBubbleAccessibilityService::class.java).flattenToString()
+            val args = Bundle().apply {
+                putString(":settings:fragment_args_key", componentId)
+            }
             val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                putExtra(":settings:fragment_args_key", componentId)
+                putExtra(":settings:show_fragment_args", args)
             }
+            Toast.makeText(
+                context,
+                "Open 'Downloaded apps' → 'Action Bubble' → Turn ON",
+                Toast.LENGTH_LONG
+            ).show()
             context.startActivity(intent)
         }
     }

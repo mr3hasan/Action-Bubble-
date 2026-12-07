@@ -55,6 +55,7 @@ import kotlin.math.roundToInt
 
 fun iconForBubbleAction(key: String): ImageVector = when (key) {
     "SCREENSHOT" -> Icons.Default.PhotoCamera
+    "SCREEN_RECORD" -> AppIcons.Videocam
     "VOICE_MEMO" -> Icons.Default.Mic
     "SCREEN_SPLIT" -> Icons.Default.Splitscreen
     "CLIPBOARD" -> Icons.Default.ContentPaste

@@ -20,6 +20,7 @@ object Routes {
     const val ROUTE_BUBBLE_SETTINGS = "bubble_settings"
     const val ROUTE_CLIPBOARD_PINBOARD = "clipboard_pinboard"
     const val ROUTE_IMAGE_TO_PDF = "image_to_pdf"
+    const val ROUTE_SCREEN_RECORDER = "screen_recorder"
 
     const val EXTRA_TARGET_ROUTE = "extra_target_route"
 }

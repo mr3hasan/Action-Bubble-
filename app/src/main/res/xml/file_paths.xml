@@ -4,5 +4,6 @@
     <files-path name="voice_memos" path="voice_memos/" />
     <files-path name="exported_patterns" path="exported_patterns/" />
     <files-path name="exported_pdfs" path="exported_pdfs/" />
+    <files-path name="screen_recordings" path="screen_recordings/" />
     <cache-path name="shared_cache" path="." />
 </paths>

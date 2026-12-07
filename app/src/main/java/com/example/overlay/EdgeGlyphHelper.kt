@@ -94,6 +94,10 @@ object EdgeGlyphHelper {
                 canvas.drawLine(s * 0.60f, s * 0.18f, s * 0.66f, s * 0.28f, stroke)
                 canvas.drawCircle(s * 0.50f, s * 0.53f, s * 0.14f, stroke)
             }
+            "SCREEN_RECORD" -> {
+                canvas.drawRoundRect(RectF(s * 0.14f, s * 0.24f, s * 0.86f, s * 0.76f), s * 0.12f, s * 0.12f, stroke)
+                canvas.drawCircle(s * 0.50f, s * 0.50f, s * 0.14f, fill)
+            }
             "VOICE_MEMO" -> {
                 canvas.drawRoundRect(RectF(s * 0.38f, s * 0.16f, s * 0.62f, s * 0.56f), s * 0.12f, s * 0.12f, stroke)
                 canvas.drawArc(RectF(s * 0.26f, s * 0.34f, s * 0.74f, s * 0.68f), 0f, 180f, false, stroke)
@@ -182,6 +186,11 @@ object EdgeGlyphHelper {
             "FLOAT_APP" -> {
                 canvas.drawRoundRect(RectF(s * 0.16f, s * 0.22f, s * 0.84f, s * 0.78f), s * 0.10f, s * 0.10f, stroke)
                 canvas.drawRoundRect(RectF(s * 0.48f, s * 0.44f, s * 0.78f, s * 0.70f), s * 0.06f, s * 0.06f, fill)
+            }
+            "CLOSE_SPLIT" -> {
+                canvas.drawRoundRect(RectF(s * 0.16f, s * 0.18f, s * 0.84f, s * 0.82f), s * 0.12f, s * 0.12f, stroke)
+                canvas.drawLine(s * 0.36f, s * 0.36f, s * 0.64f, s * 0.64f, stroke)
+                canvas.drawLine(s * 0.64f, s * 0.36f, s * 0.36f, s * 0.64f, stroke)
             }
             else -> {
                 canvas.drawCircle(s * 0.36f, s * 0.38f, s * 0.12f, fill)

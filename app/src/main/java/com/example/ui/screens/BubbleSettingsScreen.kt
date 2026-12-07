@@ -500,7 +500,7 @@ fun BubbleSettingsScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("1-Tap Auto-Paste", style = MaterialTheme.typography.titleMedium)
                                 Text(
-                                    text = if (hasAutoPastePermission) "Active" else "Accessibility permission required",
+                                    text = if (hasAutoPastePermission) "Active" else "Accessibility → Downloaded apps → Action Bubble",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

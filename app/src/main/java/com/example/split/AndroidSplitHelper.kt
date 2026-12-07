@@ -269,6 +269,95 @@ object AndroidSplitHelper {
         }
     }
 
+    fun launchTwoAppsFreeformSplit(
+        context: Context,
+        primaryPackage: String,
+        primaryLabel: String,
+        secondaryPackage: String,
+        secondaryLabel: String,
+        topRatio: Float = 0.5f
+    ): FloatingLaunchResult {
+        val pm = context.packageManager
+        val intent1 = pm.getLaunchIntentForPackage(primaryPackage)
+            ?: return FloatingLaunchResult.Error("Cannot launch $primaryLabel")
+        val intent2 = pm.getLaunchIntentForPackage(secondaryPackage)
+            ?: return FloatingLaunchResult.Error("Cannot launch $secondaryLabel")
+
+        return runCatching {
+            val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            val screenRect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                wm.currentWindowMetrics.bounds
+            } else {
+                val dm = context.resources.displayMetrics
+                Rect(0, 0, dm.widthPixels, dm.heightPixels)
+            }
+
+            val ratio = topRatio.coerceIn(0.15f, 0.85f)
+            val padX = 12
+            val topPad = 72
+            val bottomPad = 36
+            val gap = 12
+            val usableH = (screenRect.height() - topPad - bottomPad - gap).coerceAtLeast(320)
+            val topH = (usableH * ratio).toInt().coerceAtLeast(160)
+            val topRect = Rect(
+                padX,
+                topPad,
+                (screenRect.width() - padX).coerceAtLeast(padX + 240),
+                topPad + topH
+            )
+            val bottomRect = Rect(
+                padX,
+                topRect.bottom + gap,
+                (screenRect.width() - padX).coerceAtLeast(padX + 240),
+                (screenRect.height() - bottomPad).coerceAtLeast(topRect.bottom + gap + 160)
+            )
+
+            fun buildFreeformBundle(bounds: Rect): Bundle {
+                var freeformSet = false
+                val options = ActivityOptions.makeBasic().apply {
+                    setLaunchBounds(bounds)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        setLaunchDisplayId(Display.DEFAULT_DISPLAY)
+                    }
+                    freeformSet = runCatching {
+                        val method = ActivityOptions::class.java.getMethod(
+                            "setLaunchWindowingMode",
+                            Int::class.javaPrimitiveType
+                        )
+                        method.invoke(this, WINDOWING_MODE_FREEFORM)
+                        true
+                    }.getOrDefault(false)
+                }
+                return (options.toBundle() ?: Bundle()).apply {
+                    if (!freeformSet) {
+                        putInt("android.activity.windowingMode", WINDOWING_MODE_FREEFORM)
+                    }
+                }
+            }
+
+            intent1.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
+            intent2.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
+            context.startActivity(intent1, buildFreeformBundle(topRect))
+            context.startActivity(intent2, buildFreeformBundle(bottomRect))
+
+            EdgeOverlayStatus.notifyFloatingWindowCue(
+                secondaryPackage,
+                secondaryLabel,
+                bottomRect
+            )
+
+            if (isFreeformSupported(context)) {
+                FloatingLaunchResult.LaunchedFloating(
+                    "Freeform split (${(ratio * 100).toInt()}% / ${(100 - (ratio * 100).toInt())}%)"
+                )
+            } else {
+                FloatingLaunchResult.RequiresFreeformHint("Enable Freeform in Developer Options for custom ratio")
+            }
+        }.getOrElse {
+            FloatingLaunchResult.Error("Unable to launch freeform split")
+        }
+    }
+
     fun parseFloatingSizeFractions(sizePreset: String): Pair<Float, Float> {
         if (sizePreset.startsWith("CUSTOM:")) {
             val parts = sizePreset.removePrefix("CUSTOM:").split("x", ":")

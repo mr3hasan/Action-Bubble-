@@ -3,6 +3,8 @@ package com.example
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -69,12 +71,37 @@ class MainActivity : ComponentActivity() {
         clipboardManager = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         runCatching { clipboardManager?.addPrimaryClipChangedListener(clipChangedListener) }
         pendingRouteFlow.value = intent?.getStringExtra(Routes.EXTRA_TARGET_ROUTE)
+        syncMultiWindowState(isInMultiWindowMode, emitCue = isInMultiWindowMode)
         setContent {
             val pendingRoute by pendingRouteFlow.collectAsStateWithLifecycle()
             ActionBubbleApp(
                 pendingRoute = pendingRoute,
                 onPendingRouteConsumed = { pendingRouteFlow.value = null }
             )
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        syncMultiWindowState(isInMultiWindowMode, emitCue = false)
+    }
+
+    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
+        syncMultiWindowState(isInMultiWindowMode, emitCue = isInMultiWindowMode)
+    }
+
+    private fun syncMultiWindowState(inMultiWindow: Boolean, emitCue: Boolean) {
+        EdgeOverlayStatus.setAppInMultiWindow(inMultiWindow)
+        if (emitCue && inMultiWindow) {
+            EdgeOverlayStatus.notifyFloatingWindowCue(
+                packageName = "split:$packageName",
+                label = "Split Screen",
+                bounds = null,
+                isSplitScreen = true
+            )
+        } else if (!inMultiWindow) {
+            EdgeOverlayStatus.requestHideFloatingClose()
         }
     }
 
@@ -86,6 +113,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        EdgeOverlayStatus.setAppInMultiWindow(false)
         runCatching { clipboardManager?.removePrimaryClipChangedListener(clipChangedListener) }
         super.onDestroy()
     }
@@ -505,6 +533,13 @@ fun ActionBubbleApp(
                             onGeneratePdf = vaultVm::generatePdfFromSelection,
                             onDeletePdf = vaultVm::deletePdf,
                             onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable(Routes.ROUTE_SCREEN_RECORDER) {
+                        ScreenRecorderScreen(
+                            onBack = { navController.popBackStack() },
+                            onOpenEdgeSettings = { navigateToRoute(Routes.ROUTE_BUBBLE_SETTINGS) }
                         )
                     }
                 }
