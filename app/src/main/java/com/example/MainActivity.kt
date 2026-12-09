@@ -61,6 +61,7 @@ private val BottomTabs = listOf(
 class MainActivity : ComponentActivity() {
     private val pendingRouteFlow = MutableStateFlow<String?>(null)
     private var clipboardManager: ClipboardManager? = null
+    private var wasInMultiWindow = false
     private val clipChangedListener = ClipboardManager.OnPrimaryClipChangedListener {
         ClipboardAutoSync.syncAsync(this)
     }
@@ -92,6 +93,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun syncMultiWindowState(inMultiWindow: Boolean, emitCue: Boolean) {
+        val exitedMultiWindow = wasInMultiWindow && !inMultiWindow
+        wasInMultiWindow = inMultiWindow
         EdgeOverlayStatus.setAppInMultiWindow(inMultiWindow)
         if (emitCue && inMultiWindow) {
             EdgeOverlayStatus.notifyFloatingWindowCue(
@@ -100,7 +103,7 @@ class MainActivity : ComponentActivity() {
                 bounds = null,
                 isSplitScreen = true
             )
-        } else if (!inMultiWindow) {
+        } else if (exitedMultiWindow) {
             EdgeOverlayStatus.requestHideFloatingClose()
         }
     }

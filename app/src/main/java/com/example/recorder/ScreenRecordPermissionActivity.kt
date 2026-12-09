@@ -14,6 +14,7 @@ import androidx.core.content.ContextCompat
 
 class ScreenRecordPermissionActivity : ComponentActivity() {
 
+    private var captureMode: String = MODE_RECORD
     private var withVoice: Boolean = true
     private var cropRegion: ScreenRecordCropRegion = ScreenRecordCropRegion.FULL_SCREEN
 
@@ -22,16 +23,30 @@ class ScreenRecordPermissionActivity : ComponentActivity() {
     ) { res ->
         val data = res.data
         if (res.resultCode == RESULT_OK && data != null) {
-            ScreenRecorderService.startRecording(
-                context = applicationContext,
-                resultCode = res.resultCode,
-                resultData = data,
-                withVoice = withVoice,
-                cropRegion = cropRegion
-            )
+            if (captureMode == MODE_SCREENSHOT) {
+                ScreenRecorderService.captureScreenshot(
+                    context = applicationContext,
+                    resultCode = res.resultCode,
+                    resultData = data,
+                    cropRegion = cropRegion
+                )
+            } else {
+                ScreenRecorderService.startRecording(
+                    context = applicationContext,
+                    resultCode = res.resultCode,
+                    resultData = data,
+                    withVoice = withVoice,
+                    cropRegion = cropRegion
+                )
+            }
         } else {
-            ScreenRecordStore.setStatusMessage("Screen recording permission denied")
-            Toast.makeText(this, "Screen recording cancelled", Toast.LENGTH_SHORT).show()
+            val cancelMsg = if (captureMode == MODE_SCREENSHOT) {
+                "Screenshot cancelled"
+            } else {
+                "Screen recording cancelled"
+            }
+            ScreenRecordStore.setStatusMessage(cancelMsg)
+            Toast.makeText(this, cancelMsg, Toast.LENGTH_SHORT).show()
         }
         finish()
     }
@@ -39,7 +54,7 @@ class ScreenRecordPermissionActivity : ComponentActivity() {
     private val permissionsLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
-        if (withVoice) {
+        if (captureMode == MODE_RECORD && withVoice) {
             val micGranted = results[Manifest.permission.RECORD_AUDIO] == true ||
                 ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
                 PackageManager.PERMISSION_GRANTED
@@ -53,7 +68,12 @@ class ScreenRecordPermissionActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        withVoice = intent.getBooleanExtra(ScreenRecorderService.EXTRA_WITH_VOICE, true)
+        captureMode = intent.getStringExtra(EXTRA_CAPTURE_MODE) ?: MODE_RECORD
+        withVoice = if (captureMode == MODE_SCREENSHOT) {
+            false
+        } else {
+            intent.getBooleanExtra(ScreenRecorderService.EXTRA_WITH_VOICE, true)
+        }
         cropRegion = ScreenRecordCropRegion(
             leftFrac = intent.getFloatExtra(ScreenRecorderService.EXTRA_CROP_LEFT, 0f),
             topFrac = intent.getFloatExtra(ScreenRecorderService.EXTRA_CROP_TOP, 0f),
@@ -62,8 +82,9 @@ class ScreenRecordPermissionActivity : ComponentActivity() {
         ).clamped()
 
         val needed = mutableListOf<String>()
-        if (withVoice && ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
-            PackageManager.PERMISSION_GRANTED
+        if (captureMode == MODE_RECORD &&
+            withVoice &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
         ) {
             needed.add(Manifest.permission.RECORD_AUDIO)
         }
@@ -87,6 +108,10 @@ class ScreenRecordPermissionActivity : ComponentActivity() {
     }
 
     companion object {
+        private const val EXTRA_CAPTURE_MODE = "extra_capture_mode"
+        private const val MODE_RECORD = "RECORD"
+        private const val MODE_SCREENSHOT = "SCREENSHOT"
+
         fun launch(
             context: Context,
             withVoice: Boolean,
@@ -95,7 +120,25 @@ class ScreenRecordPermissionActivity : ComponentActivity() {
             val clamped = cropRegion.clamped()
             val intent = Intent(context, ScreenRecordPermissionActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                putExtra(EXTRA_CAPTURE_MODE, MODE_RECORD)
                 putExtra(ScreenRecorderService.EXTRA_WITH_VOICE, withVoice)
+                putExtra(ScreenRecorderService.EXTRA_CROP_LEFT, clamped.leftFrac)
+                putExtra(ScreenRecorderService.EXTRA_CROP_TOP, clamped.topFrac)
+                putExtra(ScreenRecorderService.EXTRA_CROP_RIGHT, clamped.rightFrac)
+                putExtra(ScreenRecorderService.EXTRA_CROP_BOTTOM, clamped.bottomFrac)
+            }
+            context.startActivity(intent)
+        }
+
+        fun launchScreenshot(
+            context: Context,
+            cropRegion: ScreenRecordCropRegion
+        ) {
+            val clamped = cropRegion.clamped()
+            val intent = Intent(context, ScreenRecordPermissionActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                putExtra(EXTRA_CAPTURE_MODE, MODE_SCREENSHOT)
+                putExtra(ScreenRecorderService.EXTRA_WITH_VOICE, false)
                 putExtra(ScreenRecorderService.EXTRA_CROP_LEFT, clamped.leftFrac)
                 putExtra(ScreenRecorderService.EXTRA_CROP_TOP, clamped.topFrac)
                 putExtra(ScreenRecorderService.EXTRA_CROP_RIGHT, clamped.rightFrac)

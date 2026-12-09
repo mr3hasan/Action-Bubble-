@@ -9,6 +9,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -25,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -55,8 +58,10 @@ import com.example.ui.components.StudioTopBar
 import com.example.ui.theme.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.UUID
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 private val SplitPaneModes = listOf(
@@ -1079,12 +1084,22 @@ private fun InAppDualPaneWorkspace(
     var bottomPaneMode by remember { mutableStateOf("NOTE") }
     var splitRatio by remember { mutableFloatStateOf(0.46f) }
     var isDraggingDivider by remember { mutableStateOf(false) }
-    var showClosePill by remember { mutableStateOf(false) }
+    var topPaneVisible by remember { mutableStateOf(true) }
+    var bottomPaneVisible by remember { mutableStateOf(true) }
+    var showTopPaneClose by remember { mutableStateOf(true) }
+    var showBottomPaneClose by remember { mutableStateOf(true) }
 
-    LaunchedEffect(showClosePill) {
-        if (showClosePill) {
+    LaunchedEffect(showTopPaneClose) {
+        if (showTopPaneClose) {
             delay(2800L)
-            showClosePill = false
+            showTopPaneClose = false
+        }
+    }
+
+    LaunchedEffect(showBottomPaneClose) {
+        if (showBottomPaneClose) {
+            delay(2800L)
+            showBottomPaneClose = false
         }
     }
 
@@ -1095,65 +1110,102 @@ private fun InAppDualPaneWorkspace(
     ) {
         val totalHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
         Column(modifier = Modifier.fillMaxSize()) {
-            SplitPaneContainer(
-                label = "TOP PANE",
-                selectedMode = topPaneMode,
-                onModeSelect = { topPaneMode = it },
-                visualMemories = visualMemories,
-                patterns = patterns,
-                onQuickSaveNote = onQuickSaveNote,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(splitRatio.coerceIn(0.12f, 0.88f))
-            )
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(34.dp)
-                    .pointerInput(Unit) {
-                        detectTapGestures(
-                            onLongPress = { showClosePill = true },
-                            onTap = { showClosePill = !showClosePill }
-                        )
-                    }
-                    .pointerInput(totalHeightPx) {
-                        detectDragGestures(
-                            onDragStart = {
-                                isDraggingDivider = true
-                                showClosePill = true
-                            },
-                            onDragEnd = { isDraggingDivider = false },
-                            onDragCancel = { isDraggingDivider = false }
-                        ) { change, dragAmount ->
-                            change.consume()
-                            val deltaRatio = dragAmount.y / totalHeightPx
-                            splitRatio = (splitRatio + deltaRatio).coerceIn(0.12f, 0.88f)
-                        }
-                    }
-                    .testTag("screen_split_divider"),
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    modifier = Modifier
-                        .width(64.dp)
-                        .height(5.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(MaterialTheme.colorScheme.primary)
-                )
-
+            if (!topPaneVisible || !bottomPaneVisible) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(bottom = 6.dp),
+                    horizontalArrangement = Arrangement.End
                 ) {
+                    AssistChip(
+                        onClick = {
+                            topPaneVisible = true
+                            bottomPaneVisible = true
+                            showTopPaneClose = true
+                            showBottomPaneClose = true
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Default.ViewAgenda, contentDescription = null, modifier = Modifier.size(16.dp))
+                        },
+                        label = { Text("Restore 2-Pane") }
+                    )
+                }
+            }
+
+            if (topPaneVisible) {
+                SplitPaneContainer(
+                    label = "TOP PANE",
+                    selectedMode = topPaneMode,
+                    onModeSelect = { topPaneMode = it },
+                    visualMemories = visualMemories,
+                    patterns = patterns,
+                    onQuickSaveNote = onQuickSaveNote,
+                    showCloseBadge = showTopPaneClose,
+                    onRevealCloseBadge = { showTopPaneClose = true },
+                    onClosePane = {
+                        showTopPaneClose = false
+                        if (bottomPaneVisible) {
+                            topPaneVisible = false
+                        } else {
+                            onCloseDualPane()
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(if (bottomPaneVisible) splitRatio.coerceIn(0.12f, 0.88f) else 1f)
+                )
+            }
+
+            if (topPaneVisible && bottomPaneVisible) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(34.dp)
+                        .pointerInput(Unit) {
+                            detectTapGestures(
+                                onLongPress = {
+                                    showTopPaneClose = true
+                                    showBottomPaneClose = true
+                                },
+                                onTap = {
+                                    val next = !(showTopPaneClose || showBottomPaneClose)
+                                    showTopPaneClose = next
+                                    showBottomPaneClose = next
+                                }
+                            )
+                        }
+                        .pointerInput(totalHeightPx) {
+                            detectDragGestures(
+                                onDragStart = {
+                                    isDraggingDivider = true
+                                    showTopPaneClose = true
+                                    showBottomPaneClose = true
+                                },
+                                onDragEnd = { isDraggingDivider = false },
+                                onDragCancel = { isDraggingDivider = false }
+                            ) { change, dragAmount ->
+                                change.consume()
+                                val deltaRatio = dragAmount.y / totalHeightPx
+                                splitRatio = (splitRatio + deltaRatio).coerceIn(0.12f, 0.88f)
+                            }
+                        }
+                        .testTag("screen_split_divider"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(64.dp)
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(MaterialTheme.colorScheme.primary)
+                    )
+
                     if (isDraggingDivider) {
                         val topPct = (splitRatio * 100f).roundToInt().coerceIn(12, 88)
                         Surface(
                             shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            modifier = Modifier.align(Alignment.CenterStart).padding(start = 4.dp)
                         ) {
                             Text(
                                 text = "$topPct% / ${100 - topPct}%",
@@ -1162,58 +1214,33 @@ private fun InAppDualPaneWorkspace(
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                             )
                         }
-                    } else {
-                        Spacer(Modifier.width(1.dp))
-                    }
-
-                    AnimatedVisibility(
-                        visible = showClosePill,
-                        enter = fadeIn(),
-                        exit = fadeOut()
-                    ) {
-                        Surface(
-                            onClick = {
-                                showClosePill = false
-                                onCloseDualPane()
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.errorContainer,
-                            modifier = Modifier.testTag("dual_pane_close_pill")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = "Close Dual Pane",
-                                    tint = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = "Close",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
                     }
                 }
             }
 
-            SplitPaneContainer(
-                label = "BOTTOM PANE",
-                selectedMode = bottomPaneMode,
-                onModeSelect = { bottomPaneMode = it },
-                visualMemories = visualMemories,
-                patterns = patterns,
-                onQuickSaveNote = onQuickSaveNote,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight((1f - splitRatio).coerceIn(0.12f, 0.88f))
-            )
+            if (bottomPaneVisible) {
+                SplitPaneContainer(
+                    label = "BOTTOM PANE",
+                    selectedMode = bottomPaneMode,
+                    onModeSelect = { bottomPaneMode = it },
+                    visualMemories = visualMemories,
+                    patterns = patterns,
+                    onQuickSaveNote = onQuickSaveNote,
+                    showCloseBadge = showBottomPaneClose,
+                    onRevealCloseBadge = { showBottomPaneClose = true },
+                    onClosePane = {
+                        showBottomPaneClose = false
+                        if (topPaneVisible) {
+                            bottomPaneVisible = false
+                        } else {
+                            onCloseDualPane()
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(if (topPaneVisible) (1f - splitRatio).coerceIn(0.12f, 0.88f) else 1f)
+                )
+            }
         }
     }
 }
@@ -1226,15 +1253,41 @@ private fun SplitPaneContainer(
     visualMemories: List<VisualMemoryEntity>,
     patterns: List<PatternPresetEntity>,
     onQuickSaveNote: (String, String) -> Unit,
+    showCloseBadge: Boolean,
+    onRevealCloseBadge: () -> Unit,
+    onClosePane: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Surface(
         modifier = modifier
-            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), RoundedCornerShape(20.dp)),
+            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), RoundedCornerShape(20.dp))
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    val downPos = down.position
+                    val timedOut = withTimeoutOrNull(420L) {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val active = event.changes.firstOrNull { it.id == down.id }
+                            if (active == null || !active.pressed) {
+                                return@withTimeoutOrNull false
+                            }
+                            val movedDist = hypot(active.position.x - downPos.x, active.position.y - downPos.y)
+                            if (movedDist > 24f) {
+                                return@withTimeoutOrNull false
+                            }
+                        }
+                    }
+                    if (timedOut == null) {
+                        onRevealCloseBadge()
+                    }
+                }
+            },
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface
     ) {
-        Column(modifier = Modifier.fillMaxSize().padding(10.dp)) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            Column(modifier = Modifier.fillMaxSize().padding(10.dp)) {
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -1379,6 +1432,45 @@ private fun SplitPaneContainer(
                                     secondsLeft = 25 * 60
                                 }) { Text("Reset") }
                             }
+                        }
+                    }
+                }
+            }
+            }
+
+            AnimatedVisibility(
+                visible = showCloseBadge,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(4.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onClosePane)
+                        .testTag("dual_pane_close_${label.lowercase().replace(" ", "_")}"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surface,
+                        shadowElevation = 4.dp,
+                        border = androidx.compose.foundation.BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+                        ),
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Close $label",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                     }
                 }

@@ -26,7 +26,7 @@ const val MAX_EDGE_PANEL_ACTIONS = 8
 const val MIN_EDGE_PANEL_ACTIONS = 1
 
 val AllBubbleActions = listOf(
-    BubbleActionDefinition("SCREENSHOT", "Visual Memory & Shot", "Shot", Routes.ROUTE_VISUAL_MEMORY, "#00E5C3"),
+    BubbleActionDefinition("SCREENSHOT", "Quick Screenshot", "Shot", Routes.ROUTE_VISUAL_MEMORY, "#00E5C3"),
     BubbleActionDefinition("SCREEN_RECORD", "Screen Recorder", "Record", Routes.ROUTE_SCREEN_RECORDER, "#F43F5E"),
     BubbleActionDefinition("VOICE_MEMO", "Voice Recorder", "Voice", Routes.ROUTE_VOICE_RECORDER, "#FF5C77"),
     BubbleActionDefinition("SCREEN_SPLIT", "Screen Split", "Split", Routes.ROUTE_SCREEN_SPLIT, "#7C6BFF"),

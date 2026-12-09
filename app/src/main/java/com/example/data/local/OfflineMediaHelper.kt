@@ -127,6 +127,32 @@ object OfflineMediaHelper {
         }.getOrNull()
     }
 
+    suspend fun saveBitmapToGallery(
+        context: Context,
+        bitmap: Bitmap,
+        fileNamePrefix: String = "shot"
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return@withContext false
+        runCatching {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, "${fileNamePrefix}_${System.currentTimeMillis()}.png")
+                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/ActionBubble")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val resolver = context.contentResolver
+            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: return@withContext false
+            val wrote = resolver.openOutputStream(uri)?.use { out ->
+                bitmap.compress(Bitmap.CompressFormat.PNG, 95, out)
+            } ?: false
+            values.clear()
+            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+            wrote
+        }.getOrDefault(false)
+    }
+
     suspend fun extractTextFromFile(filePath: String): String = withContext(Dispatchers.IO) {
         val bmp = BitmapFactory.decodeFile(filePath) ?: return@withContext ""
         try {

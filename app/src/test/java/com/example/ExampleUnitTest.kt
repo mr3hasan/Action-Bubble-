@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.capture.QuickScreenshotHelper
 import com.example.data.local.OfflineMediaHelper
 import com.example.overlay.MiniPadCalculatorEngine
 import com.example.recorder.ScreenRecordCropRegion
@@ -85,5 +86,19 @@ class ExampleUnitTest {
         assertTrue(clamped.leftFrac >= 0f)
         assertTrue(clamped.widthFrac >= 0.12f - 0.0001f)
         assertTrue(clamped.heightFrac >= 0.12f - 0.0001f)
+    }
+
+    @Test
+    fun quickScreenshot_cropRectAndPureBlackDetection_areAccurate() {
+        val region = ScreenRecordCropRegion(0.25f, 0.10f, 0.75f, 0.60f)
+        val rect = QuickScreenshotHelper.computePixelCropRect(1080, 2400, region)
+        assertEquals(270, rect.left)
+        assertEquals(240, rect.top)
+        assertEquals(540, rect.width)
+        assertEquals(1200, rect.height)
+
+        assertTrue(QuickScreenshotHelper.isUniformPureBlackSample(intArrayOf(0xFF000000.toInt(), 0x00000000)))
+        assertFalse(QuickScreenshotHelper.isUniformPureBlackSample(intArrayOf(0xFF000000.toInt(), 0xFF010000.toInt())))
+        assertFalse(QuickScreenshotHelper.isUniformPureBlackSample(intArrayOf()))
     }
 }

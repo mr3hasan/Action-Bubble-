@@ -53,8 +53,11 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.data.local.OfflineMediaHelper
 import com.example.data.local.VisualMemoryEntity
+import com.example.recorder.RegionOverlayMode
+import com.example.recorder.ScreenRecordRegionOverlay
 import com.example.ui.components.EmptyStudioState
 import com.example.ui.components.StudioTopBar
+import com.example.ui.components.glassPanelStyle
 import com.example.ui.components.hexToColor
 import java.io.File
 
@@ -185,12 +188,84 @@ fun VisualMemoryScreen(
                 }
             }
 
-            // Import & Capture Quick Row
+            // Screen Capture Quick Controls (Floating Shutter & Area Shot)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .glassPanelStyle(cornerRadius = 18.dp, accentTint = MaterialTheme.colorScheme.primary)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                val opened = ScreenRecordRegionOverlay.showScreenshotShutter(context)
+                                if (opened) {
+                                    Toast.makeText(
+                                        context,
+                                        "Floating Shot ready — switch to any app and tap 📸 Shot",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                } else {
+                                    Toast.makeText(
+                                        context,
+                                        "Enable Side Edge / Overlay or Accessibility first",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("btn_floating_shutter")
+                        ) {
+                            Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Float Shutter", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val opened = ScreenRecordRegionOverlay.openSelectorOverlay(
+                                    context = context,
+                                    mode = RegionOverlayMode.SCREENSHOT
+                                )
+                                if (!opened) {
+                                    Toast.makeText(
+                                        context,
+                                        "Enable Side Edge / Overlay or Accessibility for Area Shot",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("btn_area_screenshot")
+                        ) {
+                            Icon(Icons.Default.Fullscreen, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Area Shot", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    Text(
+                        text = "Captures any standard screen to Visual Memory & Gallery. Banking/DRM apps enforce Android FLAG_SECURE.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            // Import & Sketch Quick Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Button(
+                OutlinedButton(
                     onClick = {
                         photoPicker.launch(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)

@@ -340,10 +340,20 @@ object AndroidSplitHelper {
             context.startActivity(intent1, buildFreeformBundle(topRect))
             context.startActivity(intent2, buildFreeformBundle(bottomRect))
 
+            val dividerRect = Rect(
+                padX,
+                topRect.bottom,
+                (screenRect.width() - padX).coerceAtLeast(padX + 240),
+                bottomRect.top.coerceAtLeast(topRect.bottom + gap)
+            )
             EdgeOverlayStatus.notifyFloatingWindowCue(
-                secondaryPackage,
-                secondaryLabel,
-                bottomRect
+                packageName = "split:$primaryPackage+$secondaryPackage",
+                label = "$primaryLabel + $secondaryLabel",
+                bounds = dividerRect,
+                isSplitScreen = true,
+                primaryBounds = topRect,
+                secondaryBounds = bottomRect,
+                isHorizontalSplit = true
             )
 
             if (isFreeformSupported(context)) {

@@ -29,12 +29,15 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.example.MainActivity
+import com.example.capture.QuickScreenshotHelper
 import com.example.clipboard.ClipboardAutoSync
 import com.example.data.local.AppDatabase
 import com.example.data.local.ClipboardPinEntity
 import com.example.data.local.KnowledgeNoteEntity
 import com.example.data.local.StudioPreferences
 import com.example.data.local.StudioSettings
+import com.example.recorder.RegionOverlayMode
+import com.example.recorder.ScreenRecordCropRegion
 import com.example.recorder.ScreenRecordRegionOverlay
 import com.example.recorder.ScreenRecordStore
 import com.example.recorder.ScreenRecorderService
@@ -76,6 +79,10 @@ object EdgeOverlayStatus {
         val label: String,
         val bounds: Rect?,
         val isSplitScreen: Boolean = false,
+        val primaryBounds: Rect? = null,
+        val secondaryBounds: Rect? = null,
+        val isHorizontalSplit: Boolean = true,
+        val targetPaneIndex: Int = 0,
         val triggerId: Long = System.nanoTime()
     )
 
@@ -110,14 +117,22 @@ object EdgeOverlayStatus {
         packageName: String,
         label: String,
         bounds: Rect?,
-        isSplitScreen: Boolean = false
+        isSplitScreen: Boolean = false,
+        primaryBounds: Rect? = null,
+        secondaryBounds: Rect? = null,
+        isHorizontalSplit: Boolean = true,
+        targetPaneIndex: Int = 0
     ) {
         _floatingWindowCue.tryEmit(
             FloatingWindowCue(
                 packageName = packageName,
                 label = label,
                 bounds = bounds?.let { Rect(it) },
-                isSplitScreen = isSplitScreen
+                isSplitScreen = isSplitScreen,
+                primaryBounds = primaryBounds?.let { Rect(it) },
+                secondaryBounds = secondaryBounds?.let { Rect(it) },
+                isHorizontalSplit = isHorizontalSplit,
+                targetPaneIndex = targetPaneIndex
             )
         )
     }
@@ -159,7 +174,10 @@ class EdgeOverlayWindowController(
     private var reattachJob: Job? = null
     private var floatingCloseView: View? = null
     private var floatingCloseParams: WindowManager.LayoutParams? = null
+    private var floatingCloseView2: View? = null
+    private var floatingCloseParams2: WindowManager.LayoutParams? = null
     private var floatingCloseCue: EdgeOverlayStatus.FloatingWindowCue? = null
+    private var lastKnownFloatingCue: EdgeOverlayStatus.FloatingWindowCue? = null
     private var floatingCloseIsSplit: Boolean? = null
     private var floatingCloseHideJob: Job? = null
     private var floatingResizeView: View? = null
@@ -247,6 +265,7 @@ class EdgeOverlayWindowController(
         floatingCueJob = scope.launch {
             EdgeOverlayStatus.floatingWindowCue.collect { cue ->
                 if (!isDetaching) {
+                    lastKnownFloatingCue = cue
                     showOrUpdateFloatingClosePill(cue)
                 }
             }
@@ -254,13 +273,14 @@ class EdgeOverlayWindowController(
         floatingHideJob?.cancel()
         floatingHideJob = scope.launch {
             EdgeOverlayStatus.hideFloatingCloseSignal.collect {
+                lastKnownFloatingCue = null
                 hideFloatingClosePill(immediate = false)
             }
         }
     }
 
     fun onConfigurationChanged() {
-        if (floatingCloseView != null) {
+        if (floatingCloseView != null || floatingCloseView2 != null) {
             floatingCloseCue?.let { showOrUpdateFloatingClosePill(it) }
         }
         if (!isAttached) return
@@ -295,13 +315,17 @@ class EdgeOverlayWindowController(
         observeJob = null
         removeViewSafe(floatingResizeView)
         removeViewSafe(floatingCloseView)
+        removeViewSafe(floatingCloseView2)
         removeViewSafe(panelView)
         removeViewSafe(miniPadView)
         removeViewSafe(handleView)
         floatingResizeView = null
         floatingCloseView = null
         floatingCloseParams = null
+        floatingCloseView2 = null
+        floatingCloseParams2 = null
         floatingCloseCue = null
+        lastKnownFloatingCue = null
         floatingCloseIsSplit = null
         panelView = null
         miniPadView = null
@@ -441,7 +465,21 @@ class EdgeOverlayWindowController(
                             vibrateLight()
                             val triggered = ActionBubbleAccessibilityService.instance?.triggerActiveCloseCue() == true
                             if (!triggered) {
-                                openSidePanel()
+                                val fallbackCue = lastKnownFloatingCue
+                                if (fallbackCue != null) {
+                                    showOrUpdateFloatingClosePill(fallbackCue.copy(targetPaneIndex = 0))
+                                } else if (EdgeOverlayStatus.isAppInMultiWindow.value) {
+                                    showOrUpdateFloatingClosePill(
+                                        EdgeOverlayStatus.FloatingWindowCue(
+                                            packageName = "split:${context.packageName}",
+                                            label = "Split Screen",
+                                            bounds = null,
+                                            isSplitScreen = true
+                                        )
+                                    )
+                                } else {
+                                    openSidePanel()
+                                }
                             }
                         }
                     }
@@ -760,12 +798,36 @@ class EdgeOverlayWindowController(
             if (ScreenRecordStore.state.value.isRecording) {
                 ScreenRecorderService.stopRecording(context)
             } else {
-                val opened = ScreenRecordRegionOverlay.openSelectorOverlay(context) {
+                val opened = ScreenRecordRegionOverlay.openSelectorOverlay(
+                    context = context,
+                    mode = RegionOverlayMode.RECORD
+                ) {
                     launchAppRoute(Routes.ROUTE_SCREEN_RECORDER)
                 }
                 if (!opened) {
                     launchAppRoute(Routes.ROUTE_SCREEN_RECORDER)
                 }
+            }
+        }
+
+        fun triggerScreenshotFromEdge(areaSelect: Boolean) {
+            closeSidePanel()
+            if (areaSelect) {
+                val opened = ScreenRecordRegionOverlay.openSelectorOverlay(
+                    context = context,
+                    mode = RegionOverlayMode.SCREENSHOT
+                ) {
+                    launchAppRoute(Routes.ROUTE_VISUAL_MEMORY)
+                }
+                if (!opened) {
+                    showToast("Enable Overlay or Accessibility for Area Shot")
+                    launchAppRoute(Routes.ROUTE_VISUAL_MEMORY)
+                }
+            } else {
+                QuickScreenshotHelper.captureScreen(
+                    context = context.applicationContext,
+                    cropRegion = ScreenRecordCropRegion.FULL_SCREEN
+                )
             }
         }
 
@@ -794,29 +856,78 @@ class EdgeOverlayWindowController(
         }
 
         actions.forEach { action ->
-            val labelText = if (action.key == "SCREEN_RECORD" && isRecActive) {
-                if (isCompact) "Stop Rec" else "Stop Screen Record"
-            } else if (isCompact) {
-                action.shortLabel
-            } else {
-                action.label
-            }
-            list.addView(
-                makePanelItem(
+            if (action.key == "SCREENSHOT") {
+                val shotRow = makePanelItem(
                     glyphKey = action.key,
-                    label = labelText,
-                    badge = if (action.key == "SCREEN_RECORD" && isRecActive) "REC" else null,
+                    label = if (isCompact) "Shot" else "Quick Screenshot",
+                    badge = null,
                     accentHex = action.accentHex,
                     displayMode = displayMode
                 ) {
-                    if (action.key == "SCREEN_RECORD") {
-                        triggerScreenRecordFromEdge()
-                    } else {
-                        closeSidePanel()
-                        launchAppRoute(action.route)
+                    triggerScreenshotFromEdge(areaSelect = false)
+                }
+                if (!isIconOnly && shotRow is LinearLayout) {
+                    shotRow.addView(
+                        makeChipButton(
+                            label = "Area",
+                            bgHex = if (isDark) "#164E63" else "#CCFBF1",
+                            textHex = if (isDark) "#00E5C3" else "#0F766E"
+                        ) {
+                            triggerScreenshotFromEdge(areaSelect = true)
+                        }
+                    )
+                    if (!isCompact) {
+                        shotRow.addView(
+                            makeChipButton(
+                                label = "Vault",
+                                bgHex = if (isDark) "#1E293B" else "#E2E8F0",
+                                textHex = if (isDark) "#CBD5E1" else "#334155"
+                            ) {
+                                closeSidePanel()
+                                launchAppRoute(Routes.ROUTE_VISUAL_MEMORY)
+                            }
+                        )
                     }
                 }
-            )
+                list.addView(shotRow)
+                if (isIconOnly) {
+                    list.addView(
+                        makePanelItem(
+                            glyphKey = "AREA_SHOT",
+                            label = "Area Shot",
+                            badge = null,
+                            accentHex = action.accentHex,
+                            displayMode = displayMode
+                        ) {
+                            triggerScreenshotFromEdge(areaSelect = true)
+                        }
+                    )
+                }
+            } else {
+                val labelText = if (action.key == "SCREEN_RECORD" && isRecActive) {
+                    if (isCompact) "Stop Rec" else "Stop Screen Record"
+                } else if (isCompact) {
+                    action.shortLabel
+                } else {
+                    action.label
+                }
+                list.addView(
+                    makePanelItem(
+                        glyphKey = action.key,
+                        label = labelText,
+                        badge = if (action.key == "SCREEN_RECORD" && isRecActive) "REC" else null,
+                        accentHex = action.accentHex,
+                        displayMode = displayMode
+                    ) {
+                        if (action.key == "SCREEN_RECORD") {
+                            triggerScreenRecordFromEdge()
+                        } else {
+                            closeSidePanel()
+                            launchAppRoute(action.route)
+                        }
+                    }
+                )
+            }
         }
 
         if (currentSettings.floatingApps.isNotEmpty()) {
@@ -1582,122 +1693,151 @@ class EdgeOverlayWindowController(
         }
     }
 
+    private fun resolveSplitPaneRects(cue: EdgeOverlayStatus.FloatingWindowCue): Pair<Rect, Rect> {
+        val screenW = screenWidthPx().coerceAtLeast(dp(240))
+        val screenH = screenHeightPx().coerceAtLeast(dp(360))
+        val div = cue.bounds?.takeIf { !it.isEmpty }
+        val isHoriz = cue.isHorizontalSplit
+
+        val p1 = cue.primaryBounds?.takeIf { !it.isEmpty } ?: if (isHoriz) {
+            val topBottom = div?.top?.coerceIn(dp(100), screenH - dp(120)) ?: (screenH / 2)
+            Rect(0, 0, screenW, topBottom)
+        } else {
+            val leftRight = div?.left?.coerceIn(dp(100), screenW - dp(120)) ?: (screenW / 2)
+            Rect(0, 0, leftRight, screenH)
+        }
+
+        val p2 = cue.secondaryBounds?.takeIf { !it.isEmpty } ?: if (isHoriz) {
+            val botTop = div?.bottom?.coerceIn(dp(100), screenH - dp(100)) ?: (screenH / 2)
+            Rect(0, botTop, screenW, screenH)
+        } else {
+            val rightLeft = div?.right?.coerceIn(dp(100), screenW - dp(100)) ?: (screenW / 2)
+            Rect(rightLeft, 0, screenW, screenH)
+        }
+
+        return p1 to p2
+    }
+
+    private fun buildCircularXBadgeView(
+        contentDesc: String,
+        onClick: () -> Unit
+    ): FrameLayout {
+        val isDark = isOverlayDarkMode()
+        val circleSize = dp(34)
+        val badge = FrameLayout(context).apply {
+            contentDescription = contentDesc
+            isClickable = true
+            isFocusable = false
+        }
+        val circle = FrameLayout(context).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor(if (isDark) "#F21E293B" else "#FCFFFFFF"))
+                setStroke(dp(1), Color.parseColor(if (isDark) "#AA94A3B8" else "#B8CBD5E1"))
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                elevation = dp(5).toFloat()
+            }
+            layoutParams = FrameLayout.LayoutParams(circleSize, circleSize, Gravity.CENTER)
+        }
+        val xIcon = object : View(context) {
+            private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor(if (isDark) "#F8FAFC" else "#0F172A")
+                style = Paint.Style.STROKE
+                strokeWidth = dp(2).toFloat().coerceAtLeast(3f)
+                strokeCap = Paint.Cap.ROUND
+            }
+
+            override fun onDraw(canvas: Canvas) {
+                super.onDraw(canvas)
+                val pad = width * 0.28f
+                canvas.drawLine(pad, pad, width - pad, height - pad, paint)
+                canvas.drawLine(width - pad, pad, pad, height - pad, paint)
+            }
+        }
+        circle.addView(xIcon, FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
+        badge.addView(circle)
+        badge.setOnClickListener {
+            badge.isEnabled = false
+            onClick()
+        }
+        return badge
+    }
+
+    private fun buildCircularResizeBadgeView(
+        onClick: () -> Unit
+    ): FrameLayout {
+        val isDark = isOverlayDarkMode()
+        val circleSize = dp(34)
+        val badge = FrameLayout(context).apply {
+            contentDescription = "Resize floating window"
+            isClickable = true
+            isFocusable = false
+        }
+        val circle = FrameLayout(context).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor(if (isDark) "#F2162E4D" else "#FCEFF6FF"))
+                setStroke(dp(1), Color.parseColor(if (isDark) "#AA38BDF8" else "#AA3B82F6"))
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                elevation = dp(5).toFloat()
+            }
+            layoutParams = FrameLayout.LayoutParams(circleSize, circleSize, Gravity.CENTER)
+        }
+        val icon = View(context).apply {
+            background = buildResizeGripDrawable(true)
+            layoutParams = FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER)
+        }
+        circle.addView(icon)
+        badge.addView(circle)
+        badge.setOnClickListener {
+            onClick()
+        }
+        return badge
+    }
+
+    private fun createCornerBadgeWindowParams(w: Int, h: Int, xPos: Int, yPos: Int): WindowManager.LayoutParams {
+        return WindowManager.LayoutParams(
+            w,
+            h,
+            overlayWindowType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+            gravity = Gravity.TOP or Gravity.START
+            x = xPos
+            y = yPos
+        }
+    }
+
     private fun showOrUpdateFloatingClosePill(cue: EdgeOverlayStatus.FloatingWindowCue) {
+        hideFloatingClosePill(immediate = true)
         floatingCloseCue = cue
+        lastKnownFloatingCue = cue
         val isSplit = cue.isSplitScreen
-        val outerW = if (isSplit) dp(116) else dp(172)
-        val outerH = dp(48)
-        val screenW = screenWidthPx().coerceAtLeast(outerW + dp(16))
-        val screenH = screenHeightPx().coerceAtLeast(outerH + dp(64))
-        val bounds = cue.bounds
+        val screenW = screenWidthPx().coerceAtLeast(dp(240))
+        val screenH = screenHeightPx().coerceAtLeast(dp(360))
 
-        val targetX: Int
-        val targetY: Int
         if (isSplit) {
-            if (bounds != null && !bounds.isEmpty) {
-                targetX = (bounds.centerX() - outerW / 2)
-                    .coerceIn(dp(8), (screenW - outerW - dp(8)).coerceAtLeast(dp(8)))
-                targetY = (bounds.centerY() - outerH / 2)
-                    .coerceIn(dp(26), (screenH - outerH - dp(26)).coerceAtLeast(dp(26)))
-            } else {
-                targetX = ((screenW - outerW) / 2).coerceAtLeast(dp(8))
-                targetY = ((screenH - outerH) / 2).coerceIn(dp(48), (screenH - outerH - dp(48)).coerceAtLeast(dp(48)))
-            }
-        } else if (bounds != null && bounds.width() > 0 && bounds.height() > 0) {
-            targetX = (bounds.centerX() - outerW / 2)
-                .coerceIn(dp(8), (screenW - outerW - dp(8)).coerceAtLeast(dp(8)))
-            targetY = (bounds.top - dp(24))
-                .coerceIn(dp(26), (screenH - outerH - dp(24)).coerceAtLeast(dp(26)))
-        } else {
-            targetX = ((screenW - outerW) / 2).coerceAtLeast(dp(8))
-            targetY = dp(52)
-        }
+            val badgeSize = dp(48)
+            val (pane1Rect, pane2Rect) = resolveSplitPaneRects(cue)
 
-        if (floatingCloseView != null && floatingCloseIsSplit != isSplit) {
-            hideFloatingClosePill(immediate = true)
-            floatingCloseCue = cue
-        }
+            fun addSplitBadge(paneIndex: Int, paneRect: Rect, isFirstSlot: Boolean) {
+                val targetX = (paneRect.right - badgeSize + dp(2))
+                    .coerceIn(dp(4), (screenW - badgeSize - dp(4)).coerceAtLeast(dp(4)))
+                val bottomInset = if (paneIndex == 2) dp(6) else dp(2)
+                val targetY = (paneRect.bottom - badgeSize - bottomInset)
+                    .coerceIn(dp(24), (screenH - badgeSize - dp(10)).coerceAtLeast(dp(24)))
 
-        val existing = floatingCloseView
-        val existingParams = floatingCloseParams
-        if (existing != null && existingParams != null) {
-            existing.animate().cancel()
-            existing.isEnabled = true
-            existing.alpha = 1f
-            existingParams.x = targetX
-            existingParams.y = targetY
-            runCatching { windowManager.updateViewLayout(existing, existingParams) }
-        } else {
-            val isDark = isOverlayDarkMode()
-            val outer = FrameLayout(context).apply {
-                contentDescription = if (isSplit) "Close split screen" else "Resize or close floating window"
-                isClickable = true
-                isFocusable = false
-            }
-
-            val pill = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER
-                background = GradientDrawable(
-                    GradientDrawable.Orientation.TOP_BOTTOM,
-                    if (isDark) intArrayOf(Color.parseColor("#F019253B"), Color.parseColor("#F50F172A"))
-                    else intArrayOf(Color.parseColor("#FAFFFFFF"), Color.parseColor("#F5FFF1F2"))
-                ).apply {
-                    cornerRadius = dp(17).toFloat()
-                    setStroke(dp(1), Color.parseColor(if (isDark) "#AAFF5C77" else "#BBE11D48"))
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                    elevation = dp(6).toFloat()
-                }
-                setPadding(dp(8), dp(4), dp(8), dp(4))
-            }
-
-            if (!isSplit) {
-                val resizeChip = LinearLayout(context).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER
-                    background = GradientDrawable().apply {
-                        setColor(Color.parseColor(if (isDark) "#223956" else "#DBEAFE"))
-                        cornerRadius = dp(12).toFloat()
-                    }
-                    setPadding(dp(8), dp(4), dp(8), dp(4))
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                        dp(28)
-                    ).apply { marginEnd = dp(6) }
-                    addView(TextView(context).apply {
-                        text = "⤢ Size"
-                        textSize = 11.5f
-                        setTypeface(typeface, Typeface.BOLD)
-                        setTextColor(Color.parseColor(if (isDark) "#38BDF8" else "#1D4ED8"))
-                    })
-                    setOnClickListener {
-                        val activeCue = floatingCloseCue ?: cue
-                        hideFloatingClosePill(immediate = true)
-                        openFloatingResizeOverlay(activeCue.packageName, activeCue.label, activeCue.bounds)
-                    }
-                }
-                pill.addView(resizeChip)
-            }
-
-            val closeChip = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER
-                setPadding(dp(4), dp(3), dp(6), dp(3))
-                addView(TextView(context).apply {
-                    text = "✕"
-                    textSize = 12.5f
-                    setTypeface(typeface, Typeface.BOLD)
-                    setTextColor(Color.parseColor(if (isDark) "#FF5C77" else "#E11D48"))
-                    setPadding(0, 0, dp(4), 0)
-                })
-                addView(TextView(context).apply {
-                    text = "Close"
-                    textSize = 12f
-                    setTypeface(typeface, Typeface.BOLD)
-                    setTextColor(Color.parseColor(if (isDark) "#F8FAFC" else "#0F172A"))
-                })
-                setOnClickListener {
+                val badgeView = buildCircularXBadgeView(
+                    contentDesc = if (paneIndex == 1) "Close top or left split pane" else "Close bottom or right split pane"
+                ) {
                     val activeCue = floatingCloseCue ?: cue
                     val acc = ActionBubbleAccessibilityService.instance
                     if (acc == null) {
@@ -1705,68 +1845,103 @@ class EdgeOverlayWindowController(
                         hideFloatingClosePill(immediate = true)
                         ActionBubbleAccessibilityService.openAccessibilitySettings(context)
                     } else {
-                        outer.isEnabled = false
-                        if (activeCue.isSplitScreen) {
-                            hideFloatingClosePill(immediate = true)
-                            acc.closeSplitScreen(activeCue.bounds) { closed ->
-                                if (!closed) {
-                                    showToast("Drag split bar to edge")
-                                }
-                            }
-                        } else {
-                            acc.closeFloatingWindow(activeCue.packageName, activeCue.bounds) { closed ->
-                                hideFloatingClosePill(immediate = true)
-                                if (!closed) {
-                                    showToast("Swipe bottom bar up to close")
-                                }
+                        hideFloatingClosePill(immediate = true)
+                        acc.closeSplitPane(paneIndex, activeCue.bounds, activeCue.isHorizontalSplit) { closed ->
+                            if (!closed) {
+                                showToast("Drag split bar to edge")
                             }
                         }
                     }
                 }
-            }
-            pill.addView(closeChip)
-
-            outer.addView(
-                pill,
-                FrameLayout.LayoutParams(
-                    if (isSplit) dp(102) else dp(160),
-                    dp(36),
-                    Gravity.CENTER
-                )
-            )
-
-            val params = WindowManager.LayoutParams(
-                outerW,
-                outerH,
-                overlayWindowType,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT
-            ).apply {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                val params = createCornerBadgeWindowParams(badgeSize, badgeSize, targetX, targetY)
+                badgeView.alpha = 0f
+                val added = runCatching { windowManager.addView(badgeView, params) }.isSuccess
+                if (added) {
+                    if (isFirstSlot) {
+                        floatingCloseView = badgeView
+                        floatingCloseParams = params
+                    } else {
+                        floatingCloseView2 = badgeView
+                        floatingCloseParams2 = params
+                    }
+                    floatingCloseIsSplit = true
+                    badgeView.animate().alpha(1f).setDuration(160L).start()
                 }
-                gravity = Gravity.TOP or Gravity.START
-                x = targetX
-                y = targetY
             }
 
-            outer.alpha = 0f
-            val added = runCatching { windowManager.addView(outer, params) }.isSuccess
-            if (added) {
-                floatingCloseView = outer
-                floatingCloseParams = params
-                floatingCloseIsSplit = isSplit
-                outer.animate().alpha(1f).setDuration(180L).start()
+            when (cue.targetPaneIndex) {
+                1 -> addSplitBadge(paneIndex = 1, paneRect = pane1Rect, isFirstSlot = true)
+                2 -> addSplitBadge(paneIndex = 2, paneRect = pane2Rect, isFirstSlot = true)
+                else -> {
+                    addSplitBadge(paneIndex = 1, paneRect = pane1Rect, isFirstSlot = true)
+                    addSplitBadge(paneIndex = 2, paneRect = pane2Rect, isFirstSlot = false)
+                }
+            }
+        } else {
+            val badgeSize = dp(48)
+            val outerW = dp(94)
+            val outerH = badgeSize
+            val bounds = cue.bounds
+            val targetX: Int
+            val targetY: Int
+            if (bounds != null && bounds.width() > 0 && bounds.height() > 0) {
+                targetX = (bounds.right - outerW + dp(2))
+                    .coerceIn(dp(4), (screenW - outerW - dp(4)).coerceAtLeast(dp(4)))
+                targetY = (bounds.bottom - outerH - dp(2))
+                    .coerceIn(dp(24), (screenH - outerH - dp(10)).coerceAtLeast(dp(24)))
             } else {
-                floatingCloseView = null
-                floatingCloseParams = null
-                floatingCloseIsSplit = null
+                targetX = (screenW - outerW - dp(12)).coerceAtLeast(dp(4))
+                targetY = ((screenH * 0.68f).toInt() - outerH).coerceIn(dp(24), (screenH - outerH - dp(10)).coerceAtLeast(dp(24)))
+            }
+
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                contentDescription = "Resize or close floating window"
+            }
+
+            val resizeBadge = buildCircularResizeBadgeView {
+                val activeCue = floatingCloseCue ?: cue
+                hideFloatingClosePill(immediate = true)
+                openFloatingResizeOverlay(activeCue.packageName, activeCue.label, activeCue.bounds)
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(dp(46), dp(48))
+            }
+
+            val closeBadge = buildCircularXBadgeView(contentDesc = "Close floating window") {
+                val activeCue = floatingCloseCue ?: cue
+                val acc = ActionBubbleAccessibilityService.instance
+                if (acc == null) {
+                    showToast("Enable Accessibility to close")
+                    hideFloatingClosePill(immediate = true)
+                    ActionBubbleAccessibilityService.openAccessibilitySettings(context)
+                } else {
+                    acc.closeFloatingWindow(activeCue.packageName, activeCue.bounds) { closed ->
+                        hideFloatingClosePill(immediate = true)
+                        if (!closed) {
+                            showToast("Swipe bottom bar up to close")
+                        }
+                    }
+                }
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+            }
+
+            row.addView(resizeBadge)
+            row.addView(closeBadge)
+
+            val params = createCornerBadgeWindowParams(outerW, outerH, targetX, targetY)
+            row.alpha = 0f
+            val added = runCatching { windowManager.addView(row, params) }.isSuccess
+            if (added) {
+                floatingCloseView = row
+                floatingCloseParams = params
+                floatingCloseIsSplit = false
+                row.animate().alpha(1f).setDuration(160L).start()
             }
         }
 
-        val hideDelayMs = 3000L
+        val hideDelayMs = 2800L
         floatingCloseHideJob?.cancel()
         floatingCloseHideJob = scope.launch {
             delay(hideDelayMs)
@@ -1777,23 +1952,37 @@ class EdgeOverlayWindowController(
     private fun hideFloatingClosePill(immediate: Boolean) {
         floatingCloseHideJob?.cancel()
         floatingCloseHideJob = null
-        val view = floatingCloseView ?: return
+        val view1 = floatingCloseView
+        val view2 = floatingCloseView2
+        if (view1 == null && view2 == null) return
         if (immediate) {
-            view.animate().cancel()
-            removeViewSafe(view)
+            view1?.animate()?.cancel()
+            view2?.animate()?.cancel()
+            removeViewSafe(view1)
+            removeViewSafe(view2)
             floatingCloseView = null
             floatingCloseParams = null
+            floatingCloseView2 = null
+            floatingCloseParams2 = null
             floatingCloseCue = null
             floatingCloseIsSplit = null
             return
         }
-        view.animate().alpha(0f).setDuration(240L).start()
+        view1?.animate()?.alpha(0f)?.setDuration(240L)?.start()
+        view2?.animate()?.alpha(0f)?.setDuration(240L)?.start()
         floatingCloseHideJob = scope.launch {
             delay(250L)
-            if (floatingCloseView === view) {
-                removeViewSafe(view)
+            if (floatingCloseView === view1) {
+                removeViewSafe(view1)
                 floatingCloseView = null
                 floatingCloseParams = null
+            }
+            if (floatingCloseView2 === view2) {
+                removeViewSafe(view2)
+                floatingCloseView2 = null
+                floatingCloseParams2 = null
+            }
+            if (floatingCloseView == null && floatingCloseView2 == null) {
                 floatingCloseCue = null
                 floatingCloseIsSplit = null
             }

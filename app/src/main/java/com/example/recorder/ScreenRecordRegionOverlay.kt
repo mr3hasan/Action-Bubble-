@@ -21,15 +21,22 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import com.example.capture.QuickScreenshotHelper
 import com.example.overlay.ActionBubbleAccessibilityService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+
+enum class RegionOverlayMode {
+    RECORD,
+    SCREENSHOT
+}
 
 object ScreenRecordRegionOverlay {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -40,6 +47,8 @@ object ScreenRecordRegionOverlay {
     private var pillTimeText: TextView? = null
     private var pillWindowManager: WindowManager? = null
     private var selectorWindowManager: WindowManager? = null
+    private var shutterView: View? = null
+    private var shutterWindowManager: WindowManager? = null
 
     fun canShowOverlay(context: Context): Boolean =
         ActionBubbleAccessibilityService.instance != null || Settings.canDrawOverlays(context)
@@ -67,11 +76,13 @@ object ScreenRecordRegionOverlay {
     @SuppressLint("ClickableViewAccessibility")
     fun openSelectorOverlay(
         context: Context,
+        mode: RegionOverlayMode = RegionOverlayMode.RECORD,
         onOpenLibrary: (() -> Unit)? = null
     ): Boolean {
         val overlayType = resolveOverlayType(context) ?: return false
         val wm = resolveWindowManager(context) ?: return false
         closeSelectorOverlay()
+        hideScreenshotShutterInternal()
 
         val dm = context.resources.displayMetrics
         val screenW = dm.widthPixels.coerceAtLeast(320)
@@ -82,7 +93,7 @@ object ScreenRecordRegionOverlay {
         val currentState = ScreenRecordStore.state.value
         var currentRegion = if (currentState.useRegion) currentState.cropRegion else ScreenRecordCropRegion.DEFAULT_REGION
         var withVoice = currentState.withVoice
-        var isFullScreen = !currentState.useRegion
+        var isFullScreen = if (mode == RegionOverlayMode.SCREENSHOT) false else !currentState.useRegion
 
         val root = FrameLayout(context)
         val controlsBar = LinearLayout(context)
@@ -393,6 +404,7 @@ object ScreenRecordRegionOverlay {
             textSize = 11.5f
             setTypeface(typeface, Typeface.BOLD)
             setPadding(dp(10), dp(7), dp(10), dp(7))
+            visibility = if (mode == RegionOverlayMode.SCREENSHOT) View.GONE else View.VISIBLE
             setOnClickListener {
                 withVoice = !withVoice
                 ScreenRecordStore.updateSettings(withVoice = withVoice)
@@ -408,7 +420,7 @@ object ScreenRecordRegionOverlay {
 
         if (onOpenLibrary != null) {
             val libBtn = TextView(context).apply {
-                text = "Videos"
+                text = if (mode == RegionOverlayMode.SCREENSHOT) "Vault" else "Videos"
                 textSize = 11.5f
                 setTypeface(typeface, Typeface.BOLD)
                 setTextColor(Color.parseColor("#CBD5E1"))
@@ -448,15 +460,16 @@ object ScreenRecordRegionOverlay {
         }
         bottomRow.addView(cancelBtn)
 
+        val isShotMode = mode == RegionOverlayMode.SCREENSHOT
         val recordBtn = TextView(context).apply {
-            text = "● Record"
+            text = if (isShotMode) "📸 Capture" else "● Record"
             textSize = 12f
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.WHITE)
+            setTextColor(if (isShotMode) Color.parseColor("#06131F") else Color.WHITE)
             setPadding(dp(14), dp(8), dp(14), dp(8))
             background = GradientDrawable().apply {
                 cornerRadius = dp(14).toFloat()
-                setColor(Color.parseColor("#E11D48"))
+                setColor(Color.parseColor(if (isShotMode) "#00E5C3" else "#E11D48"))
             }
             setOnClickListener {
                 val chosenRegion = if (isFullScreen) ScreenRecordCropRegion.FULL_SCREEN else currentRegion
@@ -466,11 +479,18 @@ object ScreenRecordRegionOverlay {
                     cropRegion = chosenRegion
                 )
                 closeSelectorOverlay()
-                ScreenRecordPermissionActivity.launch(
-                    context = context,
-                    withVoice = withVoice,
-                    cropRegion = chosenRegion
-                )
+                if (isShotMode) {
+                    QuickScreenshotHelper.captureScreen(
+                        context = context.applicationContext,
+                        cropRegion = chosenRegion
+                    )
+                } else {
+                    ScreenRecordPermissionActivity.launch(
+                        context = context,
+                        withVoice = withVoice,
+                        cropRegion = chosenRegion
+                    )
+                }
             }
         }
         bottomRow.addView(recordBtn)
@@ -665,5 +685,168 @@ object ScreenRecordRegionOverlay {
         pillParams = null
         pillTimeText = null
         pillWindowManager = null
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    fun showScreenshotShutter(
+        context: Context,
+        onOpenVault: (() -> Unit)? = null
+    ): Boolean {
+        val overlayType = resolveOverlayType(context) ?: return false
+        val wm = resolveWindowManager(context) ?: return false
+        hideScreenshotShutterInternal()
+
+        val dm = context.resources.displayMetrics
+        val screenW = dm.widthPixels.coerceAtLeast(320)
+        val screenH = dm.heightPixels.coerceAtLeast(480)
+        val density = dm.density
+        fun dp(v: Int): Int = (v * density).roundToInt()
+
+        val container = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(7), dp(8), dp(7))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(Color.parseColor("#F0142033"), Color.parseColor("#F50A1322"))
+            ).apply {
+                cornerRadius = dp(22).toFloat()
+                setStroke(dp(1), Color.parseColor("#AA00E5C3"))
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                elevation = dp(8).toFloat()
+            }
+        }
+
+        val shotBtn = TextView(context).apply {
+            text = "📸 Shot"
+            textSize = 11.5f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.parseColor("#06131F"))
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(13).toFloat()
+                setColor(Color.parseColor("#00E5C3"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(6) }
+            setOnClickListener {
+                hideScreenshotShutterInternal()
+                QuickScreenshotHelper.captureScreen(
+                    context = context.applicationContext,
+                    cropRegion = ScreenRecordCropRegion.FULL_SCREEN
+                ) {
+                    scope.launch {
+                        delay(520L)
+                        if (shutterView == null && selectorView == null) {
+                            showScreenshotShutter(context.applicationContext, onOpenVault)
+                        }
+                    }
+                }
+            }
+        }
+
+        val areaBtn = TextView(context).apply {
+            text = "✂ Area"
+            textSize = 11.5f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.parseColor("#E2E8F0"))
+            setPadding(dp(9), dp(5), dp(9), dp(5))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(13).toFloat()
+                setColor(Color.parseColor("#2B334155"))
+                setStroke(dp(1), Color.parseColor("#5500E5C3"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(6) }
+            setOnClickListener {
+                hideScreenshotShutterInternal()
+                openSelectorOverlay(
+                    context = context,
+                    mode = RegionOverlayMode.SCREENSHOT,
+                    onOpenLibrary = onOpenVault
+                )
+            }
+        }
+
+        val closeBtn = TextView(context).apply {
+            text = "✕"
+            textSize = 12f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.parseColor("#CBD5E1"))
+            setPadding(dp(8), dp(5), dp(8), dp(5))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(13).toFloat()
+                setColor(Color.parseColor("#26334155"))
+            }
+            setOnClickListener { hideScreenshotShutterInternal() }
+        }
+
+        container.addView(shotBtn)
+        container.addView(areaBtn)
+        container.addView(closeBtn)
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+            gravity = Gravity.TOP or Gravity.START
+            x = (screenW - dp(210)).coerceAtLeast(dp(12))
+            y = dp(96)
+        }
+
+        var startRawX = 0f
+        var startRawY = 0f
+        var startParamX = 0
+        var startParamY = 0
+        container.setOnTouchListener { _, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    startRawX = ev.rawX
+                    startRawY = ev.rawY
+                    startParamX = params.x
+                    startParamY = params.y
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    params.x = (startParamX + (ev.rawX - startRawX).toInt()).coerceIn(dp(6), max(dp(12), screenW - dp(190)))
+                    params.y = (startParamY + (ev.rawY - startRawY).toInt()).coerceIn(dp(24), max(dp(48), screenH - dp(72)))
+                    runCatching { wm.updateViewLayout(container, params) }
+                    true
+                }
+                else -> false
+            }
+        }
+
+        val added = runCatching { wm.addView(container, params) }.isSuccess
+        if (added) {
+            shutterView = container
+            shutterWindowManager = wm
+        }
+        return added
+    }
+
+    fun hideScreenshotShutter() {
+        scope.launch { hideScreenshotShutterInternal() }
+    }
+
+    private fun hideScreenshotShutterInternal() {
+        val v = shutterView ?: return
+        val wm = shutterWindowManager
+        runCatching { wm?.removeViewImmediate(v) }
+        shutterView = null
+        shutterWindowManager = null
     }
 }

@@ -94,6 +94,17 @@ object EdgeGlyphHelper {
                 canvas.drawLine(s * 0.60f, s * 0.18f, s * 0.66f, s * 0.28f, stroke)
                 canvas.drawCircle(s * 0.50f, s * 0.53f, s * 0.14f, stroke)
             }
+            "AREA_SHOT" -> {
+                canvas.drawLine(s * 0.18f, s * 0.34f, s * 0.18f, s * 0.18f, stroke)
+                canvas.drawLine(s * 0.18f, s * 0.18f, s * 0.34f, s * 0.18f, stroke)
+                canvas.drawLine(s * 0.66f, s * 0.18f, s * 0.82f, s * 0.18f, stroke)
+                canvas.drawLine(s * 0.82f, s * 0.18f, s * 0.82f, s * 0.34f, stroke)
+                canvas.drawLine(s * 0.18f, s * 0.66f, s * 0.18f, s * 0.82f, stroke)
+                canvas.drawLine(s * 0.18f, s * 0.82f, s * 0.34f, s * 0.82f, stroke)
+                canvas.drawLine(s * 0.66f, s * 0.82f, s * 0.82f, s * 0.82f, stroke)
+                canvas.drawLine(s * 0.82f, s * 0.66f, s * 0.82f, s * 0.82f, stroke)
+                canvas.drawCircle(s * 0.50f, s * 0.50f, s * 0.12f, fill)
+            }
             "SCREEN_RECORD" -> {
                 canvas.drawRoundRect(RectF(s * 0.14f, s * 0.24f, s * 0.86f, s * 0.76f), s * 0.12f, s * 0.12f, stroke)
                 canvas.drawCircle(s * 0.50f, s * 0.50f, s * 0.14f, fill)
