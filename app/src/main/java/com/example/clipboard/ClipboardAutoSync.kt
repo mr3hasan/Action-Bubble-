@@ -13,6 +13,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+enum class ClipboardSyncResult {
+    SYNCED,
+    UNCHANGED,
+    BLOCKED_OR_EMPTY
+}
+
 object ClipboardAutoSync {
 
     private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -34,6 +40,12 @@ object ClipboardAutoSync {
         cm.setPrimaryClip(ClipData.newPlainText(label, text))
     }
 
+    fun wasRecentlyWrittenByApp(windowMs: Long = 1_200L): Boolean {
+        val writtenAt = lastAppWrittenAtMillis
+        if (writtenAt <= 0L) return false
+        return (System.currentTimeMillis() - writtenAt) < windowMs
+    }
+
     fun syncAsync(context: Context, onSynced: ((Boolean) -> Unit)? = null) {
         val appContext = context.applicationContext
         syncScope.launch {
@@ -43,6 +55,10 @@ object ClipboardAutoSync {
     }
 
     suspend fun syncFromSystemClipboard(context: Context): Boolean {
+        return syncFromSystemClipboardDetailed(context) == ClipboardSyncResult.SYNCED
+    }
+
+    suspend fun syncFromSystemClipboardDetailed(context: Context): ClipboardSyncResult {
         val appContext = context.applicationContext
         val rawText = runCatching {
             val cm = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -52,11 +68,11 @@ object ClipboardAutoSync {
             clip.getItemAt(0)?.coerceToText(appContext)?.toString()
         }.getOrNull()?.trim()
 
-        if (rawText.isNullOrBlank()) return false
+        if (rawText.isNullOrBlank()) return ClipboardSyncResult.BLOCKED_OR_EMPTY
 
         val now = System.currentTimeMillis()
         if (rawText == lastAppWrittenText && (now - lastAppWrittenAtMillis) < 3_500L) {
-            return false
+            return ClipboardSyncResult.UNCHANGED
         }
 
         val updated = mutex.withLock {
@@ -91,8 +107,9 @@ object ClipboardAutoSync {
         }
         if (updated) {
             ActionBubbleWidgetProvider.refreshAll(appContext)
+            return ClipboardSyncResult.SYNCED
         }
-        return updated
+        return ClipboardSyncResult.UNCHANGED
     }
 
     fun inferCategory(content: String): String {

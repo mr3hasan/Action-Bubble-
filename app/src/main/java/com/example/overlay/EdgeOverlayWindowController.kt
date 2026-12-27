@@ -14,6 +14,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.text.TextUtils
@@ -168,6 +169,7 @@ class EdgeOverlayWindowController(
     private var miniPadTimerDisplay: TextView? = null
     private var miniPadPillTitle: TextView? = null
     private var addedToWindow = false
+    private var handleAddedAtMs = 0L
     private var isDetaching = false
     private var observeJob: Job? = null
     private var miniPadSignalJob: Job? = null
@@ -187,8 +189,23 @@ class EdgeOverlayWindowController(
     val isAttached: Boolean
         get() = handleView != null && addedToWindow
 
+    fun isHandleHealthy(): Boolean {
+        val view = handleView ?: return false
+        if (!addedToWindow) return false
+        if (SystemClock.elapsedRealtime() - handleAddedAtMs > 1200L) {
+            if (!view.isAttachedToWindow || view.windowToken == null) {
+                addedToWindow = false
+                return false
+            }
+        }
+        if (view.visibility != View.VISIBLE) {
+            view.visibility = View.VISIBLE
+        }
+        return true
+    }
+
     fun attach(initialSettings: StudioSettings): Boolean {
-        if (isAttached && observeJob?.isActive == true) {
+        if (isHandleHealthy() && observeJob?.isActive == true) {
             return true
         }
         isDetaching = false
@@ -239,7 +256,7 @@ class EdgeOverlayWindowController(
                 }
                 if (panelView != null && panelVisualChanged) {
                     closeSidePanel()
-                    openSidePanel()
+                    openSidePanel(triggerClipboardSync = false)
                 }
             }
         }
@@ -288,13 +305,16 @@ class EdgeOverlayWindowController(
         updateHandleAppearance()
         if (panelView != null) {
             closeSidePanel()
-            openSidePanel()
+            openSidePanel(triggerClipboardSync = false)
         }
     }
+
+    fun hasOpenPanel(): Boolean = panelView != null
 
     fun detach() {
         isDetaching = true
         addedToWindow = false
+        handleAddedAtMs = 0L
         onAttachedStateChanged?.invoke(false)
         reattachJob?.cancel()
         reattachJob = null
@@ -375,8 +395,14 @@ class EdgeOverlayWindowController(
 
     @SuppressLint("ClickableViewAccessibility")
     private fun attachEdgeHandle(): Boolean {
-        removeViewSafe(handleView)
+        reattachJob?.cancel()
+        reattachJob = null
+        val oldHandle = handleView
+        handleView = null
+        handleParams = null
         addedToWindow = false
+        handleAddedAtMs = 0L
+        removeViewSafe(oldHandle)
         val container = FrameLayout(context)
         val pillWidthPx = dp(currentSettings.edgeHandleWidthDp.roundToInt().coerceIn(3, 10))
         val pillHeightPx = dp(currentSettings.edgeHandleHeightDp.roundToInt().coerceIn(36, 96))
@@ -531,15 +557,18 @@ class EdgeOverlayWindowController(
             handleView = container
             handleParams = params
             addedToWindow = true
+            handleAddedAtMs = SystemClock.elapsedRealtime()
             onAttachedStateChanged?.invoke(true)
             return true
         }
         handleView = null
         handleParams = null
         addedToWindow = false
+        handleAddedAtMs = 0L
+        onAttachedStateChanged?.invoke(false)
         reattachJob?.cancel()
         reattachJob = scope.launch {
-            delay(350L)
+            delay(650L)
             if (!isDetaching && !addedToWindow && currentSettings.globalOverlayEnabled) {
                 attachEdgeHandle()
             }
@@ -586,7 +615,7 @@ class EdgeOverlayWindowController(
         panelView = null
     }
 
-    private fun openSidePanel() {
+    private fun openSidePanel(triggerClipboardSync: Boolean = true) {
         if (panelView != null) {
             closeSidePanel()
             return
@@ -597,8 +626,26 @@ class EdgeOverlayWindowController(
         val isCompact = displayMode == "COMPACT"
         val isIconOnly = displayMode == "ICON_ONLY"
 
-        ClipboardAutoSync.syncAsync(context)
-        val rootScrim = FrameLayout(context).apply {
+        val rootScrim = object : FrameLayout(context) {
+            private var didSyncOnFocus = false
+
+            override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+                super.onWindowFocusChanged(hasWindowFocus)
+                if (hasWindowFocus && triggerClipboardSync && !didSyncOnFocus) {
+                    didSyncOnFocus = true
+                    ClipboardAutoSync.syncAsync(context)
+                }
+            }
+
+            override fun dispatchKeyEvent(event: KeyEvent?): Boolean {
+                if (event?.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+                    closeSidePanel()
+                    return true
+                }
+                return super.dispatchKeyEvent(event)
+            }
+        }.apply {
+            isFocusableInTouchMode = true
             setBackgroundColor(Color.parseColor(if (isDark) "#55020814" else "#330F172A"))
             setOnClickListener { closeSidePanel() }
         }
@@ -627,7 +674,7 @@ class EdgeOverlayWindowController(
             currentSettings = currentSettings.copy(edgePanelDisplayMode = nextMode)
             scope.launch { prefs.setEdgePanelDisplayMode(nextMode) }
             closeSidePanel()
-            openSidePanel()
+            openSidePanel(triggerClipboardSync = false)
         }
 
         if (isIconOnly) {
@@ -1082,14 +1129,14 @@ class EdgeOverlayWindowController(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
             overlayWindowType,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         )
 
         panelView = rootScrim
         runCatching { windowManager.addView(rootScrim, panelParams) }
+        rootScrim.post { rootScrim.requestFocus() }
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -1879,35 +1926,28 @@ class EdgeOverlayWindowController(
             }
         } else {
             val badgeSize = dp(48)
-            val outerW = dp(94)
-            val outerH = badgeSize
             val bounds = cue.bounds
-            val targetX: Int
-            val targetY: Int
+            val closeX: Int
+            val closeY: Int
+            val resizeX: Int
+            val resizeY: Int
             if (bounds != null && bounds.width() > 0 && bounds.height() > 0) {
-                targetX = (bounds.right - outerW + dp(2))
-                    .coerceIn(dp(4), (screenW - outerW - dp(4)).coerceAtLeast(dp(4)))
-                targetY = (bounds.bottom - outerH - dp(2))
-                    .coerceIn(dp(24), (screenH - outerH - dp(10)).coerceAtLeast(dp(24)))
+                closeX = (bounds.left - dp(2))
+                    .coerceIn(dp(4), (screenW - badgeSize - dp(4)).coerceAtLeast(dp(4)))
+                closeY = (bounds.bottom - badgeSize - dp(2))
+                    .coerceIn(dp(24), (screenH - badgeSize - dp(10)).coerceAtLeast(dp(24)))
+                resizeX = (bounds.right - badgeSize + dp(2))
+                    .coerceIn(dp(4), (screenW - badgeSize - dp(4)).coerceAtLeast(dp(4)))
+                resizeY = (bounds.bottom - badgeSize - dp(2))
+                    .coerceIn(dp(24), (screenH - badgeSize - dp(10)).coerceAtLeast(dp(24)))
             } else {
-                targetX = (screenW - outerW - dp(12)).coerceAtLeast(dp(4))
-                targetY = ((screenH * 0.68f).toInt() - outerH).coerceIn(dp(24), (screenH - outerH - dp(10)).coerceAtLeast(dp(24)))
+                closeX = dp(12)
+                closeY = ((screenH * 0.68f).toInt() - badgeSize).coerceIn(dp(24), (screenH - badgeSize - dp(10)).coerceAtLeast(dp(24)))
+                resizeX = (screenW - badgeSize - dp(12)).coerceAtLeast(dp(4))
+                resizeY = closeY
             }
 
-            val row = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                contentDescription = "Resize or close floating window"
-            }
-
-            val resizeBadge = buildCircularResizeBadgeView {
-                val activeCue = floatingCloseCue ?: cue
-                hideFloatingClosePill(immediate = true)
-                openFloatingResizeOverlay(activeCue.packageName, activeCue.label, activeCue.bounds)
-            }.apply {
-                layoutParams = LinearLayout.LayoutParams(dp(46), dp(48))
-            }
-
+            // Bottom-Left: Close (✕) badge
             val closeBadge = buildCircularXBadgeView(contentDesc = "Close floating window") {
                 val activeCue = floatingCloseCue ?: cue
                 val acc = ActionBubbleAccessibilityService.instance
@@ -1923,21 +1963,31 @@ class EdgeOverlayWindowController(
                         }
                     }
                 }
-            }.apply {
-                layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+            }
+            val closeParams = createCornerBadgeWindowParams(badgeSize, badgeSize, closeX, closeY)
+            closeBadge.alpha = 0f
+            val closeAdded = runCatching { windowManager.addView(closeBadge, closeParams) }.isSuccess
+            if (closeAdded) {
+                floatingCloseView = closeBadge
+                floatingCloseParams = closeParams
+                floatingCloseIsSplit = false
+                closeBadge.animate().alpha(1f).setDuration(160L).start()
             }
 
-            row.addView(resizeBadge)
-            row.addView(closeBadge)
-
-            val params = createCornerBadgeWindowParams(outerW, outerH, targetX, targetY)
-            row.alpha = 0f
-            val added = runCatching { windowManager.addView(row, params) }.isSuccess
-            if (added) {
-                floatingCloseView = row
-                floatingCloseParams = params
+            // Bottom-Right: Resize (⤢) badge (kept on the opposite corner from Close)
+            val resizeBadge = buildCircularResizeBadgeView {
+                val activeCue = floatingCloseCue ?: cue
+                hideFloatingClosePill(immediate = true)
+                openFloatingResizeOverlay(activeCue.packageName, activeCue.label, activeCue.bounds)
+            }
+            val resizeParams = createCornerBadgeWindowParams(badgeSize, badgeSize, resizeX, resizeY)
+            resizeBadge.alpha = 0f
+            val resizeAdded = runCatching { windowManager.addView(resizeBadge, resizeParams) }.isSuccess
+            if (resizeAdded) {
+                floatingCloseView2 = resizeBadge
+                floatingCloseParams2 = resizeParams
                 floatingCloseIsSplit = false
-                row.animate().alpha(1f).setDuration(160L).start()
+                resizeBadge.animate().alpha(1f).setDuration(160L).start()
             }
         }
 
@@ -2008,9 +2058,15 @@ class EdgeOverlayWindowController(
         }
 
         val isDark = isOverlayDarkMode()
+        val minW = dp(150)
+        val minH = dp(165)
+        val edgePad = dp(4)
+        val topPad = dp(20)
+        val bottomPad = dp(10)
+
         val frameParams = WindowManager.LayoutParams(
-            startBounds.width().coerceIn(dp(160), screenW - dp(8)),
-            startBounds.height().coerceIn(dp(180), screenH - dp(24)),
+            startBounds.width().coerceIn(minW, (screenW - edgePad * 2).coerceAtLeast(minW)),
+            startBounds.height().coerceIn(minH, (screenH - topPad - bottomPad).coerceAtLeast(minH)),
             overlayWindowType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
@@ -2021,8 +2077,8 @@ class EdgeOverlayWindowController(
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
             gravity = Gravity.TOP or Gravity.START
-            x = startBounds.left.coerceIn(dp(4), (screenW - width - dp(4)).coerceAtLeast(dp(4)))
-            y = startBounds.top.coerceIn(dp(24), (screenH - height - dp(12)).coerceAtLeast(dp(24)))
+            x = startBounds.left.coerceIn(edgePad, (screenW - width - edgePad).coerceAtLeast(edgePad))
+            y = startBounds.top.coerceIn(topPad, (screenH - height - bottomPad).coerceAtLeast(topPad))
         }
 
         val frameRoot = FrameLayout(context).apply {
@@ -2041,18 +2097,25 @@ class EdgeOverlayWindowController(
         val sizeLabelTv = TextView(context).apply {
             val wPct = (frameParams.width * 100f / screenW).roundToInt()
             val hPct = (frameParams.height * 100f / screenH).roundToInt()
-            text = "${label.take(12)} • $wPct%×$hPct%"
+            text = "${label.take(10)} • $wPct%×$hPct%"
             textSize = 11f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(Color.WHITE)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
 
+        fun updateSizeLabel() {
+            val wPct = (frameParams.width * 100f / screenW).roundToInt()
+            val hPct = (frameParams.height * 100f / screenH).roundToInt()
+            sizeLabelTv.text = "${label.take(10)} • $wPct%×$hPct%"
+        }
+
+        // Draggable top bar to move the exact destination position anywhere on screen
         val topBar = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#DD0F172A"))
+                setColor(Color.parseColor("#E60F172A"))
                 cornerRadius = dp(14).toFloat()
             }
             setPadding(dp(10), dp(6), dp(8), dp(6))
@@ -2065,6 +2128,34 @@ class EdgeOverlayWindowController(
             }
         }
 
+        var moveDownX = 0f
+        var moveDownY = 0f
+        var moveInitX = 0
+        var moveInitY = 0
+        topBar.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    moveDownX = event.rawX
+                    moveDownY = event.rawY
+                    moveInitX = frameParams.x
+                    moveInitY = frameParams.y
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val maxAllowedX = (screenW - frameParams.width - edgePad).coerceAtLeast(edgePad)
+                    val maxAllowedY = (screenH - frameParams.height - bottomPad).coerceAtLeast(topPad)
+                    frameParams.x = (moveInitX + (event.rawX - moveDownX).toInt()).coerceIn(edgePad, maxAllowedX)
+                    frameParams.y = (moveInitY + (event.rawY - moveDownY).toInt()).coerceIn(topPad, maxAllowedY)
+                    runCatching { windowManager.updateViewLayout(frameRoot, frameParams) }
+                    true
+                }
+                else -> false
+            }
+        }
+
+        val cancelBtn = makeChipButton("✕", "#3F1D2B", "#FF5C77") {
+            closeResizeOverlay()
+        }
         val applyBtn = makeChipButton("✓ Apply", "#00E5C3", "#0D1017") {
             val targetBounds = Rect(
                 frameParams.x,
@@ -2080,64 +2171,110 @@ class EdgeOverlayWindowController(
             } else {
                 acc.resizeFloatingWindow(packageName, startBounds, targetBounds) { ok ->
                     if (!ok) {
-                        showToast("Use window corner grip or enable Freeform")
+                        showToast("Drag corner grip directly or enable Freeform")
                     }
                 }
             }
         }
-        val cancelBtn = makeChipButton("✕", "#3F1D2B", "#FF5C77") {
-            closeResizeOverlay()
-        }
+        topBar.addView(cancelBtn)
         topBar.addView(sizeLabelTv)
         topBar.addView(applyBtn)
-        topBar.addView(cancelBtn)
         frameRoot.addView(topBar)
 
-        val resizeGrip = FrameLayout(context).apply {
-            contentDescription = "Resize floating window"
-            layoutParams = FrameLayout.LayoutParams(dp(54), dp(54), Gravity.BOTTOM or Gravity.END)
+        // Bottom-Left anchored resize grip (keeps right edge locked!)
+        val leftResizeGrip = FrameLayout(context).apply {
+            contentDescription = "Resize floating window from left corner"
+            layoutParams = FrameLayout.LayoutParams(dp(50), dp(50), Gravity.BOTTOM or Gravity.START)
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#CC0F172A"))
                 cornerRadius = dp(14).toFloat()
             }
             addView(View(context).apply {
                 background = buildResizeGripDrawable(true)
-                layoutParams = FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER)
+                scaleX = -1f
+                layoutParams = FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER)
             })
         }
 
-        var downX = 0f
-        var downY = 0f
-        var initW = 0
-        var initH = 0
-        resizeGrip.setOnTouchListener { _, event ->
+        var leftDownX = 0f
+        var leftDownY = 0f
+        var leftInitX = 0
+        var leftInitW = 0
+        var leftInitH = 0
+        var leftFixedRight = 0
+        leftResizeGrip.setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    downX = event.rawX
-                    downY = event.rawY
-                    initW = frameParams.width
-                    initH = frameParams.height
+                    leftDownX = event.rawX
+                    leftDownY = event.rawY
+                    leftInitX = frameParams.x
+                    leftInitW = frameParams.width
+                    leftInitH = frameParams.height
+                    leftFixedRight = frameParams.x + frameParams.width
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val minW = dp(160)
-                    val minH = dp(180)
-                    val targetW = (initW + (event.rawX - downX).toInt()).coerceIn(minW, (screenW - dp(8)).coerceAtLeast(minW))
-                    val targetH = (initH + (event.rawY - downY).toInt()).coerceIn(minH, (screenH - dp(24)).coerceAtLeast(minH))
-                    frameParams.width = targetW
-                    frameParams.height = targetH
-                    frameParams.x = frameParams.x.coerceIn(dp(4), (screenW - dp(4) - targetW).coerceAtLeast(dp(4)))
-                    frameParams.y = frameParams.y.coerceIn(dp(20), (screenH - dp(12) - targetH).coerceAtLeast(dp(20)))
-                    val wPct = (targetW * 100f / screenW).roundToInt()
-                    val hPct = (targetH * 100f / screenH).roundToInt()
-                    sizeLabelTv.text = "${label.take(12)} • $wPct%×$hPct%"
+                    val dx = (event.rawX - leftDownX).toInt()
+                    val dy = (event.rawY - leftDownY).toInt()
+                    val maxLeft = (leftFixedRight - minW).coerceAtLeast(edgePad)
+                    val newLeft = (leftInitX + dx).coerceIn(edgePad, maxLeft)
+                    val newW = (leftFixedRight - newLeft).coerceIn(minW, (screenW - edgePad * 2).coerceAtLeast(minW))
+                    val maxHFromTop = (screenH - bottomPad - frameParams.y).coerceAtLeast(minH)
+                    val newH = (leftInitH + dy).coerceIn(minH, maxHFromTop)
+                    frameParams.x = newLeft
+                    frameParams.width = newW
+                    frameParams.height = newH
+                    updateSizeLabel()
                     runCatching { windowManager.updateViewLayout(frameRoot, frameParams) }
                     true
                 }
                 else -> false
             }
         }
-        frameRoot.addView(resizeGrip)
+        frameRoot.addView(leftResizeGrip)
+
+        // Bottom-Right anchored resize grip (keeps left edge locked!)
+        val rightResizeGrip = FrameLayout(context).apply {
+            contentDescription = "Resize floating window from right corner"
+            layoutParams = FrameLayout.LayoutParams(dp(50), dp(50), Gravity.BOTTOM or Gravity.END)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#CC0F172A"))
+                cornerRadius = dp(14).toFloat()
+            }
+            addView(View(context).apply {
+                background = buildResizeGripDrawable(true)
+                layoutParams = FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER)
+            })
+        }
+
+        var rightDownX = 0f
+        var rightDownY = 0f
+        var rightInitW = 0
+        var rightInitH = 0
+        rightResizeGrip.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    rightDownX = event.rawX
+                    rightDownY = event.rawY
+                    rightInitW = frameParams.width
+                    rightInitH = frameParams.height
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val maxWFromLeft = (screenW - edgePad - frameParams.x).coerceAtLeast(minW)
+                    val maxHFromTop = (screenH - bottomPad - frameParams.y).coerceAtLeast(minH)
+                    val newW = (rightInitW + (event.rawX - rightDownX).toInt()).coerceIn(minW, maxWFromLeft)
+                    val newH = (rightInitH + (event.rawY - rightDownY).toInt()).coerceIn(minH, maxHFromTop)
+                    frameParams.width = newW
+                    frameParams.height = newH
+                    updateSizeLabel()
+                    runCatching { windowManager.updateViewLayout(frameRoot, frameParams) }
+                    true
+                }
+                else -> false
+            }
+        }
+        frameRoot.addView(rightResizeGrip)
 
         floatingResizeView = frameRoot
         val added = runCatching { windowManager.addView(frameRoot, frameParams) }.isSuccess

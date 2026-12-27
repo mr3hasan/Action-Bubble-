@@ -47,6 +47,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.local.StudioSettings
 import com.example.overlay.ActionBubbleAccessibilityService
+import com.example.overlay.EdgeOverlayStatus
 import com.example.overlay.EdgePanelOverlayService
 import com.example.security.VaultAuthHelper
 import com.example.tile.ActionBubbleTileService
@@ -84,6 +85,8 @@ fun BubbleSettingsScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val autoPasteConnected by ActionBubbleAccessibilityService.isConnected.collectAsStateWithLifecycle()
+    val isAccessibilityOverlayActive by EdgeOverlayStatus.isAccessibilityActive.collectAsStateWithLifecycle()
+    val isServiceOverlayActive by EdgeOverlayStatus.isServiceActive.collectAsStateWithLifecycle()
     var hasOverlayPermission by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var hasAutoPastePermission by remember { mutableStateOf(ActionBubbleAccessibilityService.isEnabled(context)) }
 
@@ -126,8 +129,9 @@ fun BubbleSettingsScreen(
     }
 
     fun enableGlobalOverlayWithPermission() {
-        val currentAutoPaste = ActionBubbleAccessibilityService.isEnabled(context)
-        if (currentAutoPaste && settings.notificationFreeEdgeMode) {
+        val currentAutoPasteConnected = autoPasteConnected ||
+            (ActionBubbleAccessibilityService.isConnected.value && ActionBubbleAccessibilityService.instance != null)
+        if (currentAutoPasteConnected && settings.notificationFreeEdgeMode) {
             hasAutoPastePermission = true
             onToggleGlobalOverlay(true)
             return
@@ -203,8 +207,10 @@ fun BubbleSettingsScreen(
         }
     }
 
-    val usingAccessibilityHost = hasAutoPastePermission && settings.notificationFreeEdgeMode
-    val canRunGlobalOverlay = hasOverlayPermission || usingAccessibilityHost
+    val isAccessibilityPaused = hasAutoPastePermission && !autoPasteConnected
+    val usingAccessibilityHost = autoPasteConnected && isAccessibilityOverlayActive && settings.notificationFreeEdgeMode
+    val isOverlayFallbackActive = isServiceOverlayActive && settings.notificationFreeEdgeMode && !usingAccessibilityHost
+    val canRunGlobalOverlay = hasOverlayPermission || (autoPasteConnected && settings.notificationFreeEdgeMode)
     val isGlobalOverlayActive = settings.globalOverlayEnabled && canRunGlobalOverlay
 
     val activeDefinitions = remember(settings.bubbleActions) {
@@ -267,8 +273,14 @@ fun BubbleSettingsScreen(
                                         when {
                                             isGlobalOverlayActive && usingAccessibilityHost ->
                                                 "Active (Silent)"
-                                            isGlobalOverlayActive ->
+                                            isGlobalOverlayActive && isOverlayFallbackActive && isAccessibilityPaused ->
+                                                "Active (Overlay fallback • Accessibility paused)"
+                                            isGlobalOverlayActive && isServiceOverlayActive ->
                                                 "Active (Overlay)"
+                                            settings.globalOverlayEnabled && isAccessibilityPaused && !hasOverlayPermission ->
+                                                "Accessibility paused — reconnect or grant Overlay"
+                                            isGlobalOverlayActive ->
+                                                "Starting..."
                                             canRunGlobalOverlay ->
                                                 "Inactive"
                                             else ->
@@ -373,6 +385,9 @@ fun BubbleSettingsScreen(
                                     Text(
                                         when {
                                             usingAccessibilityHost -> "Active • System alert hidden"
+                                            settings.notificationFreeEdgeMode && isAccessibilityPaused ->
+                                                if (hasOverlayPermission) "Accessibility paused • Using overlay fallback"
+                                                else "Accessibility paused by system — reconnect"
                                             settings.notificationFreeEdgeMode -> "Enable Accessibility to hide"
                                             else -> "Standard overlay notifications"
                                         },
@@ -389,10 +404,11 @@ fun BubbleSettingsScreen(
                                 checked = settings.notificationFreeEdgeMode,
                                 onCheckedChange = { checked ->
                                     onToggleNotificationFreeMode(checked)
-                                    if (checked && !hasAutoPastePermission) {
+                                    if (checked && !autoPasteConnected) {
                                         Toast.makeText(
                                             context,
-                                            "Enable Action Bubble in Accessibility",
+                                            if (hasAutoPastePermission) "Toggle Action Bubble OFF/ON in Accessibility"
+                                            else "Enable Action Bubble in Accessibility",
                                             Toast.LENGTH_SHORT
                                         ).show()
                                         ActionBubbleAccessibilityService.openAccessibilitySettings(context)
@@ -402,14 +418,14 @@ fun BubbleSettingsScreen(
                             )
                         }
 
-                        if (settings.notificationFreeEdgeMode && !hasAutoPastePermission) {
+                        if (settings.notificationFreeEdgeMode && !autoPasteConnected) {
                             Button(
                                 onClick = { ActionBubbleAccessibilityService.openAccessibilitySettings(context) },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("enable_notification_free_accessibility_btn")
                             ) {
-                                Text("Enable Accessibility")
+                                Text(if (hasAutoPastePermission) "Reconnect Accessibility" else "Enable Accessibility")
                             }
                         }
 
@@ -495,18 +511,22 @@ fun BubbleSettingsScreen(
                             Icon(
                                 imageVector = Icons.Default.ContentPasteGo,
                                 contentDescription = null,
-                                tint = if (hasAutoPastePermission) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary
+                                tint = if (autoPasteConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("1-Tap Auto-Paste", style = MaterialTheme.typography.titleMedium)
                                 Text(
-                                    text = if (hasAutoPastePermission) "Active" else "Accessibility → Downloaded apps → Action Bubble",
+                                    text = when {
+                                        autoPasteConnected -> "Active"
+                                        isAccessibilityPaused -> "Paused by system — toggle OFF/ON to restore"
+                                        else -> "Accessibility → Downloaded apps → Action Bubble"
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = if (isAccessibilityPaused) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
-                        if (hasAutoPastePermission) {
+                        if (autoPasteConnected) {
                             OutlinedButton(
                                 onClick = { ActionBubbleAccessibilityService.openAccessibilitySettings(context) },
                                 modifier = Modifier
@@ -522,7 +542,7 @@ fun BubbleSettingsScreen(
                                     .fillMaxWidth()
                                     .testTag("enable_auto_paste_btn")
                             ) {
-                                Text("Enable Auto-Paste")
+                                Text(if (isAccessibilityPaused) "Reconnect Auto-Paste" else "Enable Auto-Paste")
                             }
                         }
                     }

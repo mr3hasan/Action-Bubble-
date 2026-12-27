@@ -95,22 +95,37 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val currentSettings = prefs.settingsFlow.first()
             val hasOverlay = Settings.canDrawOverlays(app)
-            val hasAccessibility = ActionBubbleAccessibilityService.isEnabled(app)
-            val canUseAccessibilityHost = currentSettings.notificationFreeEdgeMode && hasAccessibility
+            val isAccessibilitySettingOn = ActionBubbleAccessibilityService.isEnabled(app)
+            val isAccessibilityConnected = ActionBubbleAccessibilityService.isConnected.value &&
+                ActionBubbleAccessibilityService.instance != null
+            val canUseAccessibilityHost = currentSettings.notificationFreeEdgeMode && isAccessibilityConnected
 
             if (enabled && !hasOverlay && !canUseAccessibilityHost) {
-                prefs.setGlobalOverlayEnabled(false)
-                _statusBanner.value = "Overlay or Accessibility permission required"
+                if (currentSettings.notificationFreeEdgeMode && isAccessibilitySettingOn) {
+                    prefs.setGlobalOverlayEnabled(true)
+                    _statusBanner.value = "Accessibility paused — grant Overlay or toggle Accessibility OFF/ON"
+                } else {
+                    prefs.setGlobalOverlayEnabled(false)
+                    _statusBanner.value = "Overlay or Accessibility permission required"
+                }
                 return@launch
             }
             prefs.setGlobalOverlayEnabled(enabled)
             if (enabled) {
-                if (canUseAccessibilityHost) {
+                val attachedViaAccessibility = canUseAccessibilityHost &&
+                    ActionBubbleAccessibilityService.instance?.ensureOverlayAttached() == true
+                if (attachedViaAccessibility) {
                     EdgePanelOverlayService.stop(app)
                     _statusBanner.value = "Side Edge active in silent mode"
                 } else if (hasOverlay) {
-                    EdgePanelOverlayService.startOrSync(app)
-                    _statusBanner.value = "Global Side Edge active"
+                    val started = EdgePanelOverlayService.startOrSync(app)
+                    _statusBanner.value = if (started && currentSettings.notificationFreeEdgeMode && isAccessibilitySettingOn) {
+                        "Side Edge active (overlay fallback)"
+                    } else {
+                        "Global Side Edge active"
+                    }
+                } else {
+                    _statusBanner.value = "Toggle Accessibility OFF/ON to restore Side Edge"
                 }
             } else {
                 EdgePanelOverlayService.stop(app)
@@ -123,14 +138,21 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val app = getApplication<Application>()
         viewModelScope.launch {
             prefs.setNotificationFreeEdgeMode(enabled)
-            val hasAccessibility = ActionBubbleAccessibilityService.isEnabled(app)
+            val hasOverlay = Settings.canDrawOverlays(app)
             val currentSettings = prefs.settingsFlow.first()
-            if (enabled && hasAccessibility) {
-                EdgePanelOverlayService.stop(app)
-                if (currentSettings.globalOverlayEnabled) {
-                    _statusBanner.value = "Silent overlay mode enabled"
+            if (enabled) {
+                val attachedViaAccessibility = ActionBubbleAccessibilityService.isConnected.value &&
+                    ActionBubbleAccessibilityService.instance?.ensureOverlayAttached() == true
+                if (attachedViaAccessibility) {
+                    EdgePanelOverlayService.stop(app)
+                    if (currentSettings.globalOverlayEnabled) {
+                        _statusBanner.value = "Silent overlay mode enabled"
+                    }
+                } else if (currentSettings.globalOverlayEnabled && hasOverlay) {
+                    EdgePanelOverlayService.startOrSync(app)
+                    _statusBanner.value = "Using overlay fallback until Accessibility reconnects"
                 }
-            } else if (!enabled && currentSettings.globalOverlayEnabled && Settings.canDrawOverlays(app)) {
+            } else if (currentSettings.globalOverlayEnabled && hasOverlay) {
                 EdgePanelOverlayService.startOrSync(app)
                 _statusBanner.value = "Standard overlay mode enabled"
             }
@@ -153,11 +175,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val currentSettings = prefs.settingsFlow.first()
             val hasOverlay = Settings.canDrawOverlays(app)
-            val hasAccessibility = ActionBubbleAccessibilityService.isEnabled(app)
-            val useAccessibilityHost = currentSettings.notificationFreeEdgeMode && hasAccessibility
+            val accessibilityConnected = ActionBubbleAccessibilityService.isConnected.value &&
+                ActionBubbleAccessibilityService.instance != null
+            val useAccessibilityHost = currentSettings.notificationFreeEdgeMode && accessibilityConnected
 
             if (currentSettings.globalOverlayEnabled) {
-                if (useAccessibilityHost) {
+                val attachedViaAccessibility = useAccessibilityHost &&
+                    ActionBubbleAccessibilityService.instance?.ensureOverlayAttached() == true
+                if (attachedViaAccessibility) {
                     EdgePanelOverlayService.stop(app)
                 } else if (hasOverlay) {
                     EdgePanelOverlayService.startOrSync(app)

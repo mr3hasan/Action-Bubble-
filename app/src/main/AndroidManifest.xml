@@ -51,7 +51,8 @@
         <service
             android:name=".overlay.EdgePanelOverlayService"
             android:exported="false"
-            android:foregroundServiceType="specialUse">
+            android:foregroundServiceType="specialUse"
+            android:stopWithTask="false">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="User-activated persistent side edge quick-action handle, clipboard access, and floating mini-pad overlay across apps" />

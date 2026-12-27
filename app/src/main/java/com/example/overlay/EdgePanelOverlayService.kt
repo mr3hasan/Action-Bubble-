@@ -19,14 +19,17 @@ import androidx.core.app.NotificationCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.clipboard.ClipboardAutoSync
+import com.example.clipboard.ClipboardSyncResult
 import com.example.data.local.AppDatabase
 import com.example.data.local.StudioPreferences
 import com.example.data.local.StudioSettings
 import com.example.ui.navigation.Routes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -40,9 +43,16 @@ class EdgePanelOverlayService : Service() {
     private lateinit var prefs: StudioPreferences
     private lateinit var controller: EdgeOverlayWindowController
     private var latestSettings = StudioSettings()
+    private var watchdogJob: Job? = null
 
     private val clipChangedListener = ClipboardManager.OnPrimaryClipChangedListener {
-        ClipboardAutoSync.syncAsync(this)
+        scope.launch {
+            val result = ClipboardAutoSync.syncFromSystemClipboardDetailed(this@EdgePanelOverlayService)
+            if (result == ClipboardSyncResult.BLOCKED_OR_EMPTY) {
+                ActionBubbleAccessibilityService.instance
+                    ?.triggerImmediateClipboardCapture(delayMs = 40L, allowFocusProbe = true)
+            }
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -74,13 +84,31 @@ class EdgePanelOverlayService : Service() {
             val initial = prefs.settingsFlow.first()
             latestSettings = initial
             val accessibilityReady = initial.notificationFreeEdgeMode &&
-                ActionBubbleAccessibilityService.isConnected.value &&
-                EdgeOverlayStatus.isAccessibilityActive.value
+                ActionBubbleAccessibilityService.isHostingOverlay()
             if (!initial.globalOverlayEnabled || !Settings.canDrawOverlays(this@EdgePanelOverlayService) || accessibilityReady) {
                 stopSelf()
                 return@launch
             }
             controller.attach(initial)
+
+            watchdogJob?.cancel()
+            watchdogJob = scope.launch {
+                while (true) {
+                    delay(4000L)
+                    val handOff = latestSettings.notificationFreeEdgeMode &&
+                        ActionBubbleAccessibilityService.isHostingOverlay()
+                    if (!latestSettings.globalOverlayEnabled ||
+                        !Settings.canDrawOverlays(this@EdgePanelOverlayService) ||
+                        handOff
+                    ) {
+                        stopSelf()
+                        break
+                    }
+                    if (!controller.isHandleHealthy()) {
+                        controller.attach(latestSettings)
+                    }
+                }
+            }
 
             combine(
                 prefs.settingsFlow,
@@ -89,10 +117,12 @@ class EdgePanelOverlayService : Service() {
                 settings to accessibilityHosting
             }.collect { (settings, accessibilityHosting) ->
                 latestSettings = settings
-                val shouldHandOffToAccessibility = settings.notificationFreeEdgeMode && accessibilityHosting
+                val shouldHandOffToAccessibility = settings.notificationFreeEdgeMode &&
+                    accessibilityHosting &&
+                    ActionBubbleAccessibilityService.isConnected.value
                 if (!settings.globalOverlayEnabled || !Settings.canDrawOverlays(this@EdgePanelOverlayService) || shouldHandOffToAccessibility) {
                     stopSelf()
-                } else if (!controller.isAttached) {
+                } else if (!controller.isHandleHealthy()) {
                     controller.attach(settings)
                 }
             }
@@ -122,7 +152,8 @@ class EdgePanelOverlayService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        val accessibilityHosting = latestSettings.notificationFreeEdgeMode && EdgeOverlayStatus.isAccessibilityActive.value
+        val accessibilityHosting = latestSettings.notificationFreeEdgeMode &&
+            ActionBubbleAccessibilityService.isHostingOverlay()
         if (latestSettings.globalOverlayEnabled && !accessibilityHosting && Settings.canDrawOverlays(this)) {
             val restartIntent = Intent(applicationContext, EdgePanelOverlayService::class.java)
             val pi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -141,12 +172,21 @@ class EdgePanelOverlayService : Service() {
                 )
             }
             val am = getSystemService(Context.ALARM_SERVICE) as? AlarmManager
-            am?.set(AlarmManager.ELAPSED_REALTIME, SystemClock.elapsedRealtime() + 650L, pi)
+            val triggerAt = SystemClock.elapsedRealtime() + 650L
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    am?.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+                } else {
+                    am?.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+                }
+            }
         }
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
+        watchdogJob?.cancel()
+        watchdogJob = null
         _isRunning.value = false
         EdgeOverlayStatus.setServiceActive(false)
         runCatching {
@@ -229,18 +269,23 @@ class EdgePanelOverlayService : Service() {
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
 
-        fun startOrSync(context: Context) {
-            if (!Settings.canDrawOverlays(context)) return
+        fun startOrSync(context: Context): Boolean {
+            if (!Settings.canDrawOverlays(context)) return false
             val intent = Intent(context, EdgePanelOverlayService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
-            }
+            return runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+                true
+            }.getOrDefault(false)
         }
 
         fun stop(context: Context) {
-            context.stopService(Intent(context, EdgePanelOverlayService::class.java))
+            runCatching {
+                context.stopService(Intent(context, EdgePanelOverlayService::class.java))
+            }
         }
     }
 }

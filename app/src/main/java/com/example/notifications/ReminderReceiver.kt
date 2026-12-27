@@ -119,7 +119,8 @@ class BootCompletedReceiver : BroadcastReceiver() {
 
                 val prefs = StudioPreferences(context)
                 val settings = prefs.settingsFlow.first()
-                val useAccessibilityHost = settings.notificationFreeEdgeMode && ActionBubbleAccessibilityService.isEnabled(context)
+                val useAccessibilityHost = settings.notificationFreeEdgeMode &&
+                    ActionBubbleAccessibilityService.isHostingOverlay()
                 if (settings.globalOverlayEnabled && !useAccessibilityHost && Settings.canDrawOverlays(context)) {
                     EdgePanelOverlayService.startOrSync(context)
                 }

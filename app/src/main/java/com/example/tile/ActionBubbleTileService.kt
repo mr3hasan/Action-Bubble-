@@ -66,8 +66,10 @@ class ActionBubbleTileService : TileService() {
             scope.launch {
                 val current = prefs.settingsFlow.first()
                 prefs.setGlobalOverlayEnabled(true)
-                val useAccessibilityHost = current.notificationFreeEdgeMode && hasAccessibility
-                if (useAccessibilityHost) {
+                val accessibilityAttached = current.notificationFreeEdgeMode &&
+                    ActionBubbleAccessibilityService.isConnected.value &&
+                    ActionBubbleAccessibilityService.instance?.ensureOverlayAttached() == true
+                if (accessibilityAttached) {
                     EdgePanelOverlayService.stop(this@ActionBubbleTileService)
                 } else if (canOverlay) {
                     EdgePanelOverlayService.startOrSync(this@ActionBubbleTileService)
