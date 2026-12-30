@@ -43,6 +43,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
@@ -52,6 +53,7 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
     private var lastEditableNode: AccessibilityNodeInfo? = null
     private var clipSyncDebounceJob: Job? = null
     private var copyCaptureJob: Job? = null
+    private var longClickCaptureJob: Job? = null
     private var overlaySyncJob: Job? = null
     private var overlayWatchdogJob: Job? = null
     private var overlayController: EdgeOverlayWindowController? = null
@@ -66,6 +68,7 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
     private var clipboardProbeView: View? = null
     private var clipboardProbeTimeoutJob: Job? = null
     private var lastClipProbeMs: Long = 0L
+    private var pendingReprobe: Boolean = false
 
     private data class DetectedFloatingWindow(
         val packageName: String,
@@ -246,7 +249,10 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
 
         val copySignal = isCopySignalEvent(event, pkg)
         if (copySignal) {
-            triggerImmediateClipboardCapture(delayMs = 180L, allowFocusProbe = true)
+            longClickCaptureJob?.cancel()
+            triggerImmediateClipboardCapture(delayMs = 120L, allowFocusProbe = true)
+        } else if (event.eventType == AccessibilityEvent.TYPE_VIEW_LONG_CLICKED) {
+            scheduleLongClickCopyCheck()
         } else if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED ||
             event.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED
         ) {
@@ -256,6 +262,62 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
                 ClipboardAutoSync.syncFromSystemClipboard(this@ActionBubbleAccessibilityService)
             }
         }
+    }
+
+    private fun scheduleLongClickCopyCheck() {
+        if (ClipboardAutoSync.wasRecentlyWrittenByApp(900L)) return
+        longClickCaptureJob?.cancel()
+        longClickCaptureJob = scope.launch {
+            delay(380L)
+            if (ClipboardAutoSync.wasRecentlyWrittenByApp(900L)) return@launch
+            val sinceLastProbe = SystemClock.elapsedRealtime() - lastClipProbeMs
+            if (sinceLastProbe < 750L) return@launch
+            // Do not steal focus if a long-press opened a text-selection/Copy popup menu;
+            // tapping "Copy" in that menu will trigger TYPE_VIEW_CLICKED instead.
+            if (hasVisibleCopyActionMenu()) return@launch
+            val direct = ClipboardAutoSync.syncFromSystemClipboardDetailed(this@ActionBubbleAccessibilityService)
+            if (direct == ClipboardSyncResult.BLOCKED_OR_EMPTY) {
+                captureClipboardWithBriefFocus()
+            }
+        }
+    }
+
+    private fun hasVisibleCopyActionMenu(): Boolean {
+        val candidates = ArrayList<AccessibilityNodeInfo>(4)
+        runCatching { rootInActiveWindow?.let { candidates.add(it) } }
+        runCatching {
+            windows?.forEach { win ->
+                if (win.type == AccessibilityWindowInfo.TYPE_APPLICATION) {
+                    win.root?.let { root ->
+                        if (root.packageName?.toString() != packageName) {
+                            candidates.add(root)
+                        }
+                    }
+                }
+            }
+        }
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        return runCatching {
+            for (root in candidates) {
+                queue.clear()
+                queue.add(root)
+                var visited = 0
+                while (queue.isNotEmpty() && visited < 48) {
+                    val node = queue.removeFirst()
+                    visited++
+                    val text = node.text?.toString()?.lowercase().orEmpty()
+                    val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
+                    if (node.isVisibleToUser && node.isClickable && (matchesCopyLabel(text) || matchesCopyLabel(desc))) {
+                        return@runCatching true
+                    }
+                    val childCount = node.childCount.coerceAtMost(12)
+                    for (i in 0 until childCount) {
+                        node.getChild(i)?.let { queue.add(it) }
+                    }
+                }
+            }
+            false
+        }.getOrDefault(false)
     }
 
     fun triggerImmediateClipboardCapture(delayMs: Long = 160L, allowFocusProbe: Boolean = true) {
@@ -275,7 +337,7 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
         if (pkg == packageName) return false
         val joinedText = event.text.joinToString(" ") { it?.toString().orEmpty() }.lowercase()
         val contentDesc = event.contentDescription?.toString()?.lowercase().orEmpty()
-        val combined = "$joinedText $contentDesc".trim()
+        var combined = "$joinedText $contentDesc".trim()
 
         if (event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
             if (combined.contains("action bubble") || combined.contains("pasted from")) return false
@@ -285,8 +347,28 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
                 combined.contains("কপি")
         }
 
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg == "com.android.systemui") {
-            return combined.contains("copied") || combined.contains("clipboard")
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            if (combined.contains("action bubble") || combined.contains("pasted from")) return false
+            if (pkg == "com.android.systemui" && (combined.contains("copied") || combined.contains("clipboard"))) {
+                return true
+            }
+            return matchesCopyConfirmationPhrase(combined)
+        }
+
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+            if (combined.isEmpty()) {
+                val src = event.source
+                if (src != null) {
+                    val srcText = src.text?.toString().orEmpty()
+                    val srcDesc = src.contentDescription?.toString().orEmpty()
+                    if (srcText.length <= 80 && srcDesc.length <= 80) {
+                        combined = "$srcText $srcDesc".lowercase().trim()
+                    }
+                }
+            }
+            if (combined.isEmpty() || combined.length > 96) return false
+            if (combined.contains("action bubble") || combined.contains("pasted from")) return false
+            return matchesCopyConfirmationPhrase(combined)
         }
 
         if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) {
@@ -295,6 +377,24 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
             return matchesCopyNode(src) || runCatching { src.parent?.let(::matchesCopyNode) == true }.getOrDefault(false)
         }
         return false
+    }
+
+    private fun matchesCopyConfirmationPhrase(raw: String): Boolean {
+        val t = raw.trim()
+        if (t.isEmpty() || t.length > 96) return false
+        return t == "copied" ||
+            t == "copied!" ||
+            t.contains("text copied") ||
+            t.contains("copied to clipboard") ||
+            t.contains("copy to clipboard") ||
+            t.contains("link copied") ||
+            t.contains("copied link") ||
+            t.contains("message copied") ||
+            t.contains("note copied") ||
+            t.contains("কপি করা হয়েছে") ||
+            t.contains("কপি করা হয়েছে") ||
+            t.contains("কপি হয়েছে") ||
+            t.contains("কপি হয়েছে")
     }
 
     private fun matchesCopyNode(node: AccessibilityNodeInfo): Boolean {
@@ -329,21 +429,26 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
 
     private fun captureClipboardWithBriefFocus() {
         val now = SystemClock.elapsedRealtime()
-        if (clipboardProbeView != null) return
+        if (clipboardProbeView != null) {
+            pendingReprobe = true
+            return
+        }
         if (overlayController?.hasOpenPanel() == true) {
             ClipboardAutoSync.syncAsync(this)
             return
         }
-        if (now - lastClipProbeMs < 650L) return
+        if (now - lastClipProbeMs < 350L) return
         lastClipProbeMs = now
+        pendingReprobe = false
 
         val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
-        val probe = object : View(this) {
-            private var handledFocus = false
+        var handledFocus = false
+        var finished = false
 
+        val probe = object : View(this) {
             override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
                 super.onWindowFocusChanged(hasWindowFocus)
-                if (hasWindowFocus && !handledFocus) {
+                if (hasWindowFocus && !handledFocus && !finished) {
                     handledFocus = true
                     scope.launch {
                         try {
@@ -357,13 +462,16 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
                                 ClipboardAutoSync.syncFromSystemClipboardDetailed(this@ActionBubbleAccessibilityService)
                             }
                         } finally {
+                            finished = true
                             removeClipboardProbe()
                         }
                     }
                 }
             }
         }.apply {
-            alpha = 0f
+            isFocusable = true
+            isFocusableInTouchMode = true
+            alpha = 0.01f
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
 
@@ -379,6 +487,7 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
             gravity = Gravity.TOP or Gravity.START
             x = 0
             y = 0
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED
         }
 
         val added = runCatching {
@@ -387,11 +496,32 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
         }.getOrDefault(false)
         if (!added) return
 
+        probe.post { probe.requestFocus() }
         clipboardProbeView = probe
         clipboardProbeTimeoutJob?.cancel()
         clipboardProbeTimeoutJob = scope.launch {
-            delay(450L)
-            removeClipboardProbe()
+            // Fallback read in case OEM skin grants UID clipboard focus without dispatching View callback
+            delay(130L)
+            if (!handledFocus && !finished) {
+                val res = ClipboardAutoSync.syncFromSystemClipboardDetailed(this@ActionBubbleAccessibilityService)
+                if (res != ClipboardSyncResult.BLOCKED_OR_EMPTY) {
+                    finished = true
+                    removeClipboardProbe()
+                    return@launch
+                }
+            }
+            delay(160L)
+            if (!handledFocus && !finished) {
+                ClipboardAutoSync.syncFromSystemClipboardDetailed(this@ActionBubbleAccessibilityService)
+                finished = true
+                removeClipboardProbe()
+                return@launch
+            }
+            delay(220L)
+            if (!finished) {
+                finished = true
+                removeClipboardProbe()
+            }
         }
     }
 
@@ -402,6 +532,11 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
         clipboardProbeView = null
         val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
         runCatching { wm.removeViewImmediate(view) }
+        if (pendingReprobe) {
+            pendingReprobe = false
+            lastClipProbeMs = 0L
+            triggerImmediateClipboardCapture(delayMs = 120L, allowFocusProbe = true)
+        }
     }
 
     override fun onInterrupt() = Unit
@@ -418,10 +553,13 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
     }
 
     private fun cleanup() {
+        longClickCaptureJob?.cancel()
+        longClickCaptureJob = null
         copyCaptureJob?.cancel()
         copyCaptureJob = null
         clipSyncDebounceJob?.cancel()
         clipSyncDebounceJob = null
+        pendingReprobe = false
         removeClipboardProbe()
         overlayWatchdogJob?.cancel()
         overlayWatchdogJob = null
@@ -528,15 +666,14 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
         onResult: (Boolean) -> Unit
     ) {
         scope.launch {
-            // Allow the removed resize overlay window to finish detaching before touching the app window
-            delay(130L)
+            // Allow the removed resize badge and outline preview to detach cleanly before touching the corner
+            delay(90L)
             val screen = currentScreenBounds()
-            val inset = dpPx(7)
-            val minScreenPad = dpPx(6)
+            val minScreenPad = dpPx(4)
             val maxX = (screen.right - minScreenPad).toFloat().coerceAtLeast(16f)
             val maxY = (screen.bottom - minScreenPad).toFloat().coerceAtLeast(16f)
             val minX = (screen.left + minScreenPad).toFloat()
-            val minY = (screen.top + dpPx(18)).toFloat()
+            val minY = (screen.top + dpPx(16)).toFloat()
 
             fun clampX(x: Float): Float = x.coerceIn(minX, maxX)
             fun clampY(y: Float): Float = y.coerceIn(minY, maxY)
@@ -548,95 +685,48 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
 
             val targetW = newBounds.width().coerceAtLeast(dpPx(140))
             val targetH = newBounds.height().coerceAtLeast(dpPx(150))
+            val diffW = targetW - currentBounds.width()
+            val diffH = targetH - currentBounds.height()
             var anyChanged = false
 
-            // Phase 1: Resize via bottom-right corner using zero-velocity dwell drag so OEM physics don't fling/snap it
-            for (pass in 0 until 2) {
-                val diffW = targetW - currentBounds.width()
-                val diffH = targetH - currentBounds.height()
-                if (abs(diffW) <= dpPx(10) && abs(diffH) <= dpPx(10)) {
-                    break
-                }
-
-                val useRightCorner = pass == 0 || currentBounds.right < screen.right - dpPx(14)
-                val startX: Float
-                val endX: Float
-                if (useRightCorner) {
-                    startX = clampX((currentBounds.right - inset).toFloat())
-                    endX = clampX(startX + diffW.toFloat())
-                } else {
-                    startX = clampX((currentBounds.left + inset).toFloat())
-                    endX = clampX(startX - diffW.toFloat())
-                }
-                val startY = clampY((currentBounds.bottom - inset).toFloat())
-                val endY = clampY(startY + diffH.toFloat())
-
-                if (abs(endX - startX) <= dpPx(4) && abs(endY - startY) <= dpPx(4)) {
-                    continue
-                }
-
-                val ok = dispatchControlledDrag(
-                    startX = startX,
-                    startY = startY,
-                    endX = endX,
-                    endY = endY,
-                    holdStartMs = 95L,
-                    moveMs = 420L,
-                    holdEndMs = 240L
+            if (abs(diffW) > dpPx(6) || abs(diffH) > dpPx(6)) {
+                // Try bottom-right corner handle first (hits MIUI's native resize handle), then slightly
+                // outside the corner only if the first single unbroken stroke did not change bounds.
+                val cornerOffsets = listOf(
+                    -dpPx(4) to -dpPx(4),
+                    dpPx(2) to dpPx(2)
                 )
-                if (!ok) break
+                for ((ox, oy) in cornerOffsets) {
+                    val startX = clampX((currentBounds.right + ox).toFloat())
+                    val startY = clampY((currentBounds.bottom + oy).toFloat())
+                    val endX = clampX((currentBounds.left + targetW + ox).toFloat())
+                    val endY = clampY((currentBounds.top + targetH + oy).toFloat())
+                    val dist = hypot((endX - startX).toDouble(), (endY - startY).toDouble()).toFloat()
+                    if (dist <= dpPx(4).toFloat()) break
 
-                delay(280L)
-                val after = findRawFreeformWindow(resolvedPkg, newBounds)?.let {
-                    Rect().also { r -> it.getBoundsInScreen(r) }
-                } ?: break
+                    // Calm steady speed prevents OEM VelocityTracker from cancelling/flinging the resize
+                    val durationMs = (dist * 1.15f).toLong().coerceIn(380L, 900L)
+                    val ok = dispatchSwipeGesture(startX, startY, endX, endY, durationMs)
+                    if (!ok) continue
 
-                if (abs(after.width() - currentBounds.width()) > dpPx(4) ||
-                    abs(after.height() - currentBounds.height()) > dpPx(4)
-                ) {
-                    anyChanged = true
-                }
-                currentBounds = after
-            }
-
-            // Phase 2: Reposition via top drag bar so the window lands exactly where the user placed the frame
-            val deltaMoveX = newBounds.centerX() - currentBounds.centerX()
-            val deltaMoveY = newBounds.top - currentBounds.top
-            if (abs(deltaMoveX) > dpPx(14) || abs(deltaMoveY) > dpPx(14)) {
-                val barStartX = clampX(currentBounds.centerX().toFloat())
-                val barStartY = clampY((currentBounds.top + dpPx(12)).toFloat())
-                val barEndX = clampX(barStartX + deltaMoveX.toFloat())
-                val barEndY = clampY(barStartY + deltaMoveY.toFloat())
-
-                val movedOk = dispatchControlledDrag(
-                    startX = barStartX,
-                    startY = barStartY,
-                    endX = barEndX,
-                    endY = barEndY,
-                    holdStartMs = 90L,
-                    moveMs = 380L,
-                    holdEndMs = 240L
-                )
-                if (movedOk) {
                     delay(260L)
-                    findRawFreeformWindow(resolvedPkg, newBounds)?.let {
-                        val afterMove = Rect().also { r -> it.getBoundsInScreen(r) }
-                        if (abs(afterMove.left - currentBounds.left) > dpPx(4) ||
-                            abs(afterMove.top - currentBounds.top) > dpPx(4)
-                        ) {
+                    val after = findRawFreeformWindow(resolvedPkg, newBounds)?.let {
+                        Rect().also { r -> it.getBoundsInScreen(r) }
+                    } ?: findRawFreeformWindow(resolvedPkg, currentBounds)?.let {
+                        Rect().also { r -> it.getBoundsInScreen(r) }
+                    }
+                    if (after != null) {
+                        val changedNow = abs(after.width() - originalBounds.width()) > dpPx(5) ||
+                            abs(after.height() - originalBounds.height()) > dpPx(5) ||
+                            abs(after.right - originalBounds.right) > dpPx(5) ||
+                            abs(after.bottom - originalBounds.bottom) > dpPx(5)
+                        currentBounds = after
+                        if (changedNow) {
                             anyChanged = true
+                            break
                         }
-                        currentBounds = afterMove
                     }
                 }
-            }
-
-            if (abs(currentBounds.width() - originalBounds.width()) > dpPx(5) ||
-                abs(currentBounds.height() - originalBounds.height()) > dpPx(5) ||
-                abs(currentBounds.left - originalBounds.left) > dpPx(6) ||
-                abs(currentBounds.top - originalBounds.top) > dpPx(6)
-            ) {
-                anyChanged = true
             }
 
             if (!resolvedPkg.isNullOrBlank()) {
@@ -857,80 +947,6 @@ class ActionBubbleAccessibilityService : AccessibilityService() {
                 clearSplitTracking()
             }
             onResult(closed)
-        }
-    }
-
-    private suspend fun dispatchControlledDrag(
-        startX: Float,
-        startY: Float,
-        endX: Float,
-        endY: Float,
-        holdStartMs: Long = 90L,
-        moveMs: Long = 420L,
-        holdEndMs: Long = 240L
-    ): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-            return dispatchSwipeGesture(startX, startY, endX, endY, moveMs + holdStartMs + holdEndMs)
-        }
-        val grabOk = dispatchStrokeSegment(
-            stroke = GestureDescription.StrokeDescription(
-                Path().apply {
-                    moveTo(startX, startY)
-                    lineTo(startX + 0.5f, startY + 0.5f)
-                },
-                0L,
-                holdStartMs,
-                true
-            )
-        ) ?: return false
-
-        val movedOk = dispatchStrokeSegment(
-            stroke = grabOk.continueStroke(
-                Path().apply {
-                    moveTo(startX + 0.5f, startY + 0.5f)
-                    lineTo(endX, endY)
-                },
-                0L,
-                moveMs,
-                true
-            )
-        ) ?: return false
-
-        val heldEnd = dispatchStrokeSegment(
-            stroke = movedOk.continueStroke(
-                Path().apply {
-                    moveTo(endX, endY)
-                    lineTo(endX, endY)
-                },
-                0L,
-                holdEndMs,
-                false
-            )
-        )
-        return heldEnd != null
-    }
-
-    private suspend fun dispatchStrokeSegment(
-        stroke: GestureDescription.StrokeDescription
-    ): GestureDescription.StrokeDescription? = suspendCancellableCoroutine { cont ->
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
-            if (cont.isActive) cont.resume(null)
-            return@suspendCancellableCoroutine
-        }
-        val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        val dispatched = runCatching {
-            dispatchGesture(gesture, object : GestureResultCallback() {
-                override fun onCompleted(gestureDescription: GestureDescription?) {
-                    if (cont.isActive) cont.resume(stroke)
-                }
-
-                override fun onCancelled(gestureDescription: GestureDescription?) {
-                    if (cont.isActive) cont.resume(null)
-                }
-            }, null)
-        }.getOrDefault(false)
-        if (!dispatched && cont.isActive) {
-            cont.resume(null)
         }
     }
 

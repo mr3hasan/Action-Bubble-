@@ -101,7 +101,7 @@ fun ClipboardPinboardScreen(
     Column(modifier = Modifier.fillMaxSize()) {
         StudioTopBar(
             title = "Clipboard Pinboard",
-            subtitle = "${pins.count { it.isPinned }} pinned",
+            subtitle = "${pins.size} saved • ${pins.count { it.isPinned }} pinned",
             onBack = onBack,
             actions = {
                 IconButton(

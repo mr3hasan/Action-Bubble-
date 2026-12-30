@@ -793,12 +793,15 @@ class EdgeOverlayWindowController(
                         displayMode = displayMode
                     ) {
                         closeSidePanel()
-                        hideFloatingClosePill(immediate = true)
-                        openFloatingResizeOverlay(
-                            floatPkg,
-                            floatLabel,
-                            floatBounds.takeIf { !it.isEmpty }
+                        showOrUpdateFloatingClosePill(
+                            EdgeOverlayStatus.FloatingWindowCue(
+                                packageName = floatPkg,
+                                label = floatLabel,
+                                bounds = floatBounds.takeIf { !it.isEmpty },
+                                isSplitScreen = false
+                            )
                         )
+                        showToast("Drag ⤢ corner to resize")
                     }
                 )
                 list.addView(
@@ -1811,13 +1814,11 @@ class EdgeOverlayWindowController(
         return badge
     }
 
-    private fun buildCircularResizeBadgeView(
-        onClick: () -> Unit
-    ): FrameLayout {
+    private fun buildCircularResizeBadgeView(): FrameLayout {
         val isDark = isOverlayDarkMode()
         val circleSize = dp(34)
         val badge = FrameLayout(context).apply {
-            contentDescription = "Resize floating window"
+            contentDescription = "Drag to resize floating window"
             isClickable = true
             isFocusable = false
         }
@@ -1833,14 +1834,11 @@ class EdgeOverlayWindowController(
             layoutParams = FrameLayout.LayoutParams(circleSize, circleSize, Gravity.CENTER)
         }
         val icon = View(context).apply {
-            background = buildResizeGripDrawable(true)
+            background = buildResizeGripDrawable(isDark)
             layoutParams = FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER)
         }
         circle.addView(icon)
         badge.addView(circle)
-        badge.setOnClickListener {
-            onClick()
-        }
         return badge
     }
 
@@ -1863,6 +1861,7 @@ class EdgeOverlayWindowController(
         }
     }
 
+    @SuppressLint("ClickableViewAccessibility")
     private fun showOrUpdateFloatingClosePill(cue: EdgeOverlayStatus.FloatingWindowCue) {
         hideFloatingClosePill(immediate = true)
         floatingCloseCue = cue
@@ -1932,14 +1931,14 @@ class EdgeOverlayWindowController(
             val resizeX: Int
             val resizeY: Int
             if (bounds != null && bounds.width() > 0 && bounds.height() > 0) {
-                closeX = (bounds.left - dp(2))
-                    .coerceIn(dp(4), (screenW - badgeSize - dp(4)).coerceAtLeast(dp(4)))
-                closeY = (bounds.bottom - badgeSize - dp(2))
-                    .coerceIn(dp(24), (screenH - badgeSize - dp(10)).coerceAtLeast(dp(24)))
-                resizeX = (bounds.right - badgeSize + dp(2))
-                    .coerceIn(dp(4), (screenW - badgeSize - dp(4)).coerceAtLeast(dp(4)))
-                resizeY = (bounds.bottom - badgeSize - dp(2))
-                    .coerceIn(dp(24), (screenH - badgeSize - dp(10)).coerceAtLeast(dp(24)))
+                closeX = (bounds.left - dp(6))
+                    .coerceIn(dp(2), (screenW - badgeSize - dp(2)).coerceAtLeast(dp(2)))
+                closeY = (bounds.bottom - badgeSize + dp(4))
+                    .coerceIn(dp(24), (screenH - badgeSize - dp(6)).coerceAtLeast(dp(24)))
+                resizeX = (bounds.right - badgeSize + dp(6))
+                    .coerceIn(dp(2), (screenW - badgeSize - dp(2)).coerceAtLeast(dp(2)))
+                resizeY = (bounds.bottom - badgeSize + dp(4))
+                    .coerceIn(dp(24), (screenH - badgeSize - dp(6)).coerceAtLeast(dp(24)))
             } else {
                 closeX = dp(12)
                 closeY = ((screenH * 0.68f).toInt() - badgeSize).coerceIn(dp(24), (screenH - badgeSize - dp(10)).coerceAtLeast(dp(24)))
@@ -1974,12 +1973,8 @@ class EdgeOverlayWindowController(
                 closeBadge.animate().alpha(1f).setDuration(160L).start()
             }
 
-            // Bottom-Right: Resize (⤢) badge (kept on the opposite corner from Close)
-            val resizeBadge = buildCircularResizeBadgeView {
-                val activeCue = floatingCloseCue ?: cue
-                hideFloatingClosePill(immediate = true)
-                openFloatingResizeOverlay(activeCue.packageName, activeCue.label, activeCue.bounds)
-            }
+            // Bottom-Right: Direct-drag Resize (⤢) badge (opposite corner from Close, no Apply button)
+            val resizeBadge = buildCircularResizeBadgeView()
             val resizeParams = createCornerBadgeWindowParams(badgeSize, badgeSize, resizeX, resizeY)
             resizeBadge.alpha = 0f
             val resizeAdded = runCatching { windowManager.addView(resizeBadge, resizeParams) }.isSuccess
@@ -1988,6 +1983,112 @@ class EdgeOverlayWindowController(
                 floatingCloseParams2 = resizeParams
                 floatingCloseIsSplit = false
                 resizeBadge.animate().alpha(1f).setDuration(160L).start()
+
+                var downRawX = 0f
+                var downRawY = 0f
+                var anchorLeft = 0
+                var anchorTop = 0
+                var initRight = 0
+                var initBottom = 0
+                var dragging = false
+                var targetRight = 0
+                var targetBottom = 0
+                var startWinBounds = Rect()
+                val touchSlop = dp(6)
+                val minW = dp(150)
+                val minH = dp(165)
+
+                resizeBadge.setOnTouchListener { _, event ->
+                    when (event.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> {
+                            floatingCloseHideJob?.cancel()
+                            floatingCloseHideJob = null
+                            downRawX = event.rawX
+                            downRawY = event.rawY
+                            dragging = false
+                            val liveInfo = ActionBubbleAccessibilityService.instance?.getActiveFloatingWindowInfo()
+                            val b = liveInfo?.third?.takeIf { it.width() > dp(90) && it.height() > dp(90) }
+                                ?: cue.bounds?.takeIf { it.width() > dp(90) && it.height() > dp(90) }
+                            startWinBounds = if (b != null) {
+                                Rect(b)
+                            } else {
+                                val fallbackW = (screenW * 0.72f).toInt().coerceAtLeast(minW)
+                                val fallbackH = (screenH * 0.52f).toInt().coerceAtLeast(minH)
+                                val l = (screenW - fallbackW) / 2
+                                val t = (screenH - fallbackH) / 2
+                                Rect(l, t, l + fallbackW, t + fallbackH)
+                            }
+                            anchorLeft = startWinBounds.left
+                            anchorTop = startWinBounds.top
+                            initRight = startWinBounds.right
+                            initBottom = startWinBounds.bottom
+                            targetRight = initRight
+                            targetBottom = initBottom
+                            true
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            val dx = (event.rawX - downRawX).toInt()
+                            val dy = (event.rawY - downRawY).toInt()
+                            if (!dragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
+                                dragging = true
+                            }
+                            if (dragging) {
+                                val maxR = (screenW - dp(4)).coerceAtLeast(anchorLeft + minW)
+                                val maxB = (screenH - dp(8)).coerceAtLeast(anchorTop + minH)
+                                targetRight = (initRight + dx).coerceIn(anchorLeft + minW, maxR)
+                                targetBottom = (initBottom + dy).coerceIn(anchorTop + minH, maxB)
+
+                                resizeParams.x = (targetRight - badgeSize + dp(6))
+                                    .coerceIn(dp(2), (screenW - badgeSize - dp(2)).coerceAtLeast(dp(2)))
+                                resizeParams.y = (targetBottom - badgeSize + dp(4))
+                                    .coerceIn(dp(24), (screenH - badgeSize - dp(6)).coerceAtLeast(dp(24)))
+                                runCatching { windowManager.updateViewLayout(resizeBadge, resizeParams) }
+
+                                floatingCloseParams?.let { cp ->
+                                    cp.y = resizeParams.y
+                                    floatingCloseView?.let { cv ->
+                                        runCatching { windowManager.updateViewLayout(cv, cp) }
+                                    }
+                                }
+
+                                updateLiveResizeOutline(
+                                    Rect(anchorLeft, anchorTop, targetRight, targetBottom),
+                                    screenW,
+                                    screenH
+                                )
+                            }
+                            true
+                        }
+                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                            clearLiveResizeOutline()
+                            if (!dragging) {
+                                showToast("Drag ⤢ corner to resize")
+                                floatingCloseHideJob?.cancel()
+                                floatingCloseHideJob = scope.launch {
+                                    delay(2800L)
+                                    hideFloatingClosePill(immediate = false)
+                                }
+                            } else {
+                                val activeCue = floatingCloseCue ?: cue
+                                val finalBounds = Rect(anchorLeft, anchorTop, targetRight, targetBottom)
+                                hideFloatingClosePill(immediate = true)
+                                val acc = ActionBubbleAccessibilityService.instance
+                                if (acc == null) {
+                                    showToast("Enable Accessibility to resize floating apps")
+                                    ActionBubbleAccessibilityService.openAccessibilitySettings(context)
+                                } else {
+                                    acc.resizeFloatingWindow(activeCue.packageName, startWinBounds, finalBounds) { ok ->
+                                        if (!ok) {
+                                            showToast("App window limit reached or drag native corner")
+                                        }
+                                    }
+                                }
+                            }
+                            true
+                        }
+                        else -> false
+                    }
+                }
             }
         }
 
@@ -2006,6 +2107,7 @@ class EdgeOverlayWindowController(
         val view2 = floatingCloseView2
         if (view1 == null && view2 == null) return
         if (immediate) {
+            clearLiveResizeOutline()
             view1?.animate()?.cancel()
             view2?.animate()?.cancel()
             removeViewSafe(view1)
@@ -2040,35 +2142,63 @@ class EdgeOverlayWindowController(
         }
     }
 
-    @SuppressLint("ClickableViewAccessibility")
-    private fun openFloatingResizeOverlay(packageName: String, label: String, initialBounds: Rect?) {
-        removeViewSafe(floatingResizeView)
-        floatingResizeView = null
+    private fun updateLiveResizeOutline(bounds: Rect, screenW: Int, screenH: Int) {
+        val isDark = isOverlayDarkMode()
+        val w = bounds.width().coerceAtLeast(dp(120))
+        val h = bounds.height().coerceAtLeast(dp(120))
+        val x = bounds.left.coerceIn(0, (screenW - w).coerceAtLeast(0))
+        val y = bounds.top.coerceIn(0, (screenH - h).coerceAtLeast(0))
+        val wPct = (w * 100f / screenW).roundToInt()
+        val hPct = (h * 100f / screenH).roundToInt()
 
-        val screenW = screenWidthPx().coerceAtLeast(dp(320))
-        val screenH = screenHeightPx().coerceAtLeast(dp(480))
-        val fallbackW = (screenW * 0.78f).toInt().coerceIn(dp(200), screenW - dp(24))
-        val fallbackH = (screenH * 0.56f).toInt().coerceIn(dp(220), screenH - dp(80))
-        val startBounds = if (initialBounds != null && initialBounds.width() > dp(90) && initialBounds.height() > dp(90)) {
-            Rect(initialBounds)
-        } else {
-            val left = (screenW - fallbackW) / 2
-            val top = (screenH - fallbackH) / 2
-            Rect(left, top, left + fallbackW, top + fallbackH)
+        val existing = floatingResizeView as? FrameLayout
+        if (existing != null) {
+            val params = existing.layoutParams as? WindowManager.LayoutParams ?: return
+            params.x = x
+            params.y = y
+            params.width = w
+            params.height = h
+            val labelTv = existing.findViewWithTag<TextView>("live_resize_pct")
+            labelTv?.text = "$wPct% × $hPct%"
+            runCatching { windowManager.updateViewLayout(existing, params) }
+            return
         }
 
-        val isDark = isOverlayDarkMode()
-        val minW = dp(150)
-        val minH = dp(165)
-        val edgePad = dp(4)
-        val topPad = dp(20)
-        val bottomPad = dp(10)
+        val outline = FrameLayout(context).apply {
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#1400E5C3"))
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(2), Color.parseColor(if (isDark) "#00E5C3" else "#2196F3"))
+            }
+            addView(
+                TextView(context).apply {
+                    tag = "live_resize_pct"
+                    text = "$wPct% × $hPct%"
+                    textSize = 11f
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(Color.WHITE)
+                    background = GradientDrawable().apply {
+                        setColor(Color.parseColor("#CC0F172A"))
+                        cornerRadius = dp(10).toFloat()
+                    }
+                    setPadding(dp(10), dp(4), dp(10), dp(4))
+                    layoutParams = FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                    ).apply {
+                        bottomMargin = dp(10)
+                    }
+                }
+            )
+        }
 
-        val frameParams = WindowManager.LayoutParams(
-            startBounds.width().coerceIn(minW, (screenW - edgePad * 2).coerceAtLeast(minW)),
-            startBounds.height().coerceIn(minH, (screenH - topPad - bottomPad).coerceAtLeast(minH)),
+        val params = WindowManager.LayoutParams(
+            w,
+            h,
             overlayWindowType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
@@ -2077,210 +2207,20 @@ class EdgeOverlayWindowController(
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
             gravity = Gravity.TOP or Gravity.START
-            x = startBounds.left.coerceIn(edgePad, (screenW - width - edgePad).coerceAtLeast(edgePad))
-            y = startBounds.top.coerceIn(topPad, (screenH - height - bottomPad).coerceAtLeast(topPad))
+            this.x = x
+            this.y = y
         }
 
-        val frameRoot = FrameLayout(context).apply {
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#1800E5C3"))
-                cornerRadius = dp(20).toFloat()
-                setStroke(dp(2), Color.parseColor(if (isDark) "#00E5C3" else "#2196F3"))
-            }
-        }
-
-        fun closeResizeOverlay() {
-            removeViewSafe(floatingResizeView)
-            floatingResizeView = null
-        }
-
-        val sizeLabelTv = TextView(context).apply {
-            val wPct = (frameParams.width * 100f / screenW).roundToInt()
-            val hPct = (frameParams.height * 100f / screenH).roundToInt()
-            text = "${label.take(10)} • $wPct%×$hPct%"
-            textSize = 11f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-
-        fun updateSizeLabel() {
-            val wPct = (frameParams.width * 100f / screenW).roundToInt()
-            val hPct = (frameParams.height * 100f / screenH).roundToInt()
-            sizeLabelTv.text = "${label.take(10)} • $wPct%×$hPct%"
-        }
-
-        // Draggable top bar to move the exact destination position anywhere on screen
-        val topBar = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#E60F172A"))
-                cornerRadius = dp(14).toFloat()
-            }
-            setPadding(dp(10), dp(6), dp(8), dp(6))
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP
-            ).apply {
-                setMargins(dp(8), dp(8), dp(8), 0)
-            }
-        }
-
-        var moveDownX = 0f
-        var moveDownY = 0f
-        var moveInitX = 0
-        var moveInitY = 0
-        topBar.setOnTouchListener { _, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    moveDownX = event.rawX
-                    moveDownY = event.rawY
-                    moveInitX = frameParams.x
-                    moveInitY = frameParams.y
-                    true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val maxAllowedX = (screenW - frameParams.width - edgePad).coerceAtLeast(edgePad)
-                    val maxAllowedY = (screenH - frameParams.height - bottomPad).coerceAtLeast(topPad)
-                    frameParams.x = (moveInitX + (event.rawX - moveDownX).toInt()).coerceIn(edgePad, maxAllowedX)
-                    frameParams.y = (moveInitY + (event.rawY - moveDownY).toInt()).coerceIn(topPad, maxAllowedY)
-                    runCatching { windowManager.updateViewLayout(frameRoot, frameParams) }
-                    true
-                }
-                else -> false
-            }
-        }
-
-        val cancelBtn = makeChipButton("✕", "#3F1D2B", "#FF5C77") {
-            closeResizeOverlay()
-        }
-        val applyBtn = makeChipButton("✓ Apply", "#00E5C3", "#0D1017") {
-            val targetBounds = Rect(
-                frameParams.x,
-                frameParams.y,
-                frameParams.x + frameParams.width,
-                frameParams.y + frameParams.height
-            )
-            closeResizeOverlay()
-            val acc = ActionBubbleAccessibilityService.instance
-            if (acc == null) {
-                showToast("Enable Accessibility to resize floating apps")
-                ActionBubbleAccessibilityService.openAccessibilitySettings(context)
-            } else {
-                acc.resizeFloatingWindow(packageName, startBounds, targetBounds) { ok ->
-                    if (!ok) {
-                        showToast("Drag corner grip directly or enable Freeform")
-                    }
-                }
-            }
-        }
-        topBar.addView(cancelBtn)
-        topBar.addView(sizeLabelTv)
-        topBar.addView(applyBtn)
-        frameRoot.addView(topBar)
-
-        // Bottom-Left anchored resize grip (keeps right edge locked!)
-        val leftResizeGrip = FrameLayout(context).apply {
-            contentDescription = "Resize floating window from left corner"
-            layoutParams = FrameLayout.LayoutParams(dp(50), dp(50), Gravity.BOTTOM or Gravity.START)
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#CC0F172A"))
-                cornerRadius = dp(14).toFloat()
-            }
-            addView(View(context).apply {
-                background = buildResizeGripDrawable(true)
-                scaleX = -1f
-                layoutParams = FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER)
-            })
-        }
-
-        var leftDownX = 0f
-        var leftDownY = 0f
-        var leftInitX = 0
-        var leftInitW = 0
-        var leftInitH = 0
-        var leftFixedRight = 0
-        leftResizeGrip.setOnTouchListener { _, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    leftDownX = event.rawX
-                    leftDownY = event.rawY
-                    leftInitX = frameParams.x
-                    leftInitW = frameParams.width
-                    leftInitH = frameParams.height
-                    leftFixedRight = frameParams.x + frameParams.width
-                    true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = (event.rawX - leftDownX).toInt()
-                    val dy = (event.rawY - leftDownY).toInt()
-                    val maxLeft = (leftFixedRight - minW).coerceAtLeast(edgePad)
-                    val newLeft = (leftInitX + dx).coerceIn(edgePad, maxLeft)
-                    val newW = (leftFixedRight - newLeft).coerceIn(minW, (screenW - edgePad * 2).coerceAtLeast(minW))
-                    val maxHFromTop = (screenH - bottomPad - frameParams.y).coerceAtLeast(minH)
-                    val newH = (leftInitH + dy).coerceIn(minH, maxHFromTop)
-                    frameParams.x = newLeft
-                    frameParams.width = newW
-                    frameParams.height = newH
-                    updateSizeLabel()
-                    runCatching { windowManager.updateViewLayout(frameRoot, frameParams) }
-                    true
-                }
-                else -> false
-            }
-        }
-        frameRoot.addView(leftResizeGrip)
-
-        // Bottom-Right anchored resize grip (keeps left edge locked!)
-        val rightResizeGrip = FrameLayout(context).apply {
-            contentDescription = "Resize floating window from right corner"
-            layoutParams = FrameLayout.LayoutParams(dp(50), dp(50), Gravity.BOTTOM or Gravity.END)
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#CC0F172A"))
-                cornerRadius = dp(14).toFloat()
-            }
-            addView(View(context).apply {
-                background = buildResizeGripDrawable(true)
-                layoutParams = FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER)
-            })
-        }
-
-        var rightDownX = 0f
-        var rightDownY = 0f
-        var rightInitW = 0
-        var rightInitH = 0
-        rightResizeGrip.setOnTouchListener { _, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    rightDownX = event.rawX
-                    rightDownY = event.rawY
-                    rightInitW = frameParams.width
-                    rightInitH = frameParams.height
-                    true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val maxWFromLeft = (screenW - edgePad - frameParams.x).coerceAtLeast(minW)
-                    val maxHFromTop = (screenH - bottomPad - frameParams.y).coerceAtLeast(minH)
-                    val newW = (rightInitW + (event.rawX - rightDownX).toInt()).coerceIn(minW, maxWFromLeft)
-                    val newH = (rightInitH + (event.rawY - rightDownY).toInt()).coerceIn(minH, maxHFromTop)
-                    frameParams.width = newW
-                    frameParams.height = newH
-                    updateSizeLabel()
-                    runCatching { windowManager.updateViewLayout(frameRoot, frameParams) }
-                    true
-                }
-                else -> false
-            }
-        }
-        frameRoot.addView(rightResizeGrip)
-
-        floatingResizeView = frameRoot
-        val added = runCatching { windowManager.addView(frameRoot, frameParams) }.isSuccess
+        floatingResizeView = outline
+        val added = runCatching { windowManager.addView(outline, params) }.isSuccess
         if (!added) {
             floatingResizeView = null
         }
+    }
+
+    private fun clearLiveResizeOutline() {
+        removeViewSafe(floatingResizeView)
+        floatingResizeView = null
     }
 
     private fun showToast(msg: String) {
